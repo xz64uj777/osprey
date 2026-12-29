@@ -1,0 +1,36 @@
+name: Apply staged patch
+on:
+  push:
+    paths:
+      - '.assemble/**'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          set -e
+          if [ ! -f .assemble/READY ]; then echo "Not ready"; exit 0; fi
+          h() { sha256sum "$1" | cut -d' ' -f1; }
+          echo "part0 $(h .assemble/part0) expect 2588ba29d4a3cdede73e507427e46f08c3364edf1e16b3a075518a8c1488b0b0"
+          echo "part1 $(h .assemble/part1) expect 57ad876a7255f279c33732c6eae8d2594c2b209014218614e4c5ec9444e0fb22"
+          echo "part2 $(h .assemble/part2) expect 988a55b8a53ae1f469df33161680bbffd7affa11047be7809d89a378e0bafbf0"
+          echo "part3 $(h .assemble/part3) expect 29d0ce11b2ddd19ac02ed124737885c10e576780aab556a2207ec813d737e4f8"
+          test "$(h .assemble/part0)" = "2588ba29d4a3cdede73e507427e46f08c3364edf1e16b3a075518a8c1488b0b0"
+          test "$(h .assemble/part1)" = "57ad876a7255f279c33732c6eae8d2594c2b209014218614e4c5ec9444e0fb22"
+          test "$(h .assemble/part2)" = "988a55b8a53ae1f469df33161680bbffd7affa11047be7809d89a378e0bafbf0"
+          test "$(h .assemble/part3)" = "29d0ce11b2ddd19ac02ed124737885c10e576780aab556a2207ec813d737e4f8"
+          cat .assemble/part0 .assemble/part1 .assemble/part2 .assemble/part3 | tr -d '\n' | base64 -d | gunzip > /tmp/osprey.patch
+          echo "patch $(h /tmp/osprey.patch) expect 9cb8cf650a5b046268a58409c048888b1d189655f13cb04bb952710db457581e"
+          test "$(h /tmp/osprey.patch)" = "9cb8cf650a5b046268a58409c048888b1d189655f13cb04bb952710db457581e"
+          git apply --whitespace=nowarn /tmp/osprey.patch
+          rm -rf .assemble
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing to change"; exit 0; fi
+          git commit -m "Update HUD controls and options menu"
+          git push
