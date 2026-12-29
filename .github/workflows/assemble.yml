@@ -14,13 +14,8 @@ jobs:
         run: |
           set -e
           if [ ! -f .assemble/READY ]; then echo "Not ready yet"; exit 0; fi
-          for target in package-lock.json main.ts; do
-            case "$target" in
-              main.ts) dest="src/$target" ;;
-              *) dest="$target" ;;
-            esac
-            cat .assemble/"$target"*.part > "$dest"
-          done
+          cat .assemble/lock.*.part > package-lock.json
+          cat .assemble/main.ts.*.part > src/main.ts
           rm -rf .assemble
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
