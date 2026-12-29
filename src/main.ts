@@ -1417,7 +1417,7 @@ function updateTiltHint(now: number): void {
     if (!tiltHint.classList.contains('hidden')) hideTiltHint();
     if (!tiltLiveAnnounced) {
       tiltLiveAnnounced = true;
-      showToast('TILT CONTROL LIVE · TAP ZERO TILT TO RECENTER', 2400);
+      showToast('TILT CONTROL LIVE · TAP ZERO TILT TO RE-CENTER', 2400);
     }
     return;
   }
