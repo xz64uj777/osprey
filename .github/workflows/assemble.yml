@@ -1,0 +1,30 @@
+name: Assemble staged files
+on:
+  push:
+    paths:
+      - '.assemble/**'
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble
+        run: |
+          set -e
+          if [ ! -f .assemble/READY ]; then echo "Not ready yet"; exit 0; fi
+          for target in package-lock.json main.ts; do
+            case "$target" in
+              main.ts) dest="src/$target" ;;
+              *) dest="$target" ;;
+            esac
+            cat .assemble/"$target"*.part > "$dest"
+          done
+          rm -rf .assemble
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing to change"; exit 0; fi
+          git commit -m "Add main game logic and dependency lockfile"
+          git push
