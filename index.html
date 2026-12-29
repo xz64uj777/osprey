@@ -58,7 +58,7 @@
               <span class="launch-label" id="launchLabel">LAUNCH COASTAL SUPPLY</span>
               <span class="launch-arrow">→</span>
             </button>
-            <div class="launch-hint" id="launchHint">Allow motion access if asked. Hold the phone naturally and tilt to steer. To re-center in flight, tap ZERO TILT on the tilt panel.</div>
+            <div class="launch-hint" id="launchHint">Allow motion access if asked. Hold the phone naturally and tilt to steer. Calibration is available in Options.</div>
           </div>
           <div class="menu-foot">PROCEDURAL FLIGHT MODEL · NOT FOR REAL-WORLD FLIGHT TRAINING</div>
         </div>
@@ -133,7 +133,6 @@
                 <div class="tilt-ring"></div><div class="tilt-cross h"></div><div class="tilt-cross v"></div>
                 <div class="tilt-dot" id="tiltDot"></div>
               </div>
-              <button id="tiltZero" class="tilt-zero" type="button">ZERO TILT</button>
             </div>
             <div class="joy-wrap hidden" id="joyWrap">
               <div class="joystick" id="joystick"><div class="joy-ring"></div><div class="joy-knob" id="joyKnob"></div></div>
@@ -163,13 +162,13 @@
             <div class="power-body">
               <div class="throttle" id="throttle">
                 <div class="throttle-fill" id="throttleFill"></div>
-                <div class="throttle-knob" id="throttleKnob"></div>
                 <div class="throttle-ticks"><i></i><i></i><i></i><i></i><i></i></div>
               </div>
               <div class="power-side">
-                <button class="step-btn" id="powerPlus" type="button" aria-label="Increase power">+</button>
+                <div id="powerToggle" class="power-toggle" role="slider" tabindex="0" aria-label="Spring-centered throttle" aria-orientation="vertical" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0" aria-valuetext="Neutral" data-direction="0">
+                  <span class="power-end up">+</span><span class="power-center-line"></span><span id="powerLever" class="power-lever"></span><span class="power-end down">−</span>
+                </div>
                 <div class="trq-read"><span>TRQ</span><b id="torqueValue">12%</b></div>
-                <button class="step-btn" id="powerMinus" type="button" aria-label="Decrease power">−</button>
               </div>
             </div>
           </div>
@@ -181,7 +180,7 @@
       <section id="pauseOverlay" class="modal hidden">
         <div class="modal-card">
           <div class="modal-kicker">FLIGHT PAUSED</div>
-          <h2>HOLDING PATTERN</h2>
+          <h2>OPTIONS</h2>
           <div class="pause-grid">
             <div class="setting">
               <label>STEERING</label>
@@ -190,21 +189,29 @@
                 <button type="button" data-mode="touch"><b>STICK</b></button>
               </div>
             </div>
-            <div class="setting">
-              <label>TILT SENSITIVITY</label>
-              <div class="segmented small three" id="pauseSens">
-                <button type="button" data-sens="low">LOW</button>
-                <button type="button" data-sens="standard" class="active">STD</button>
-                <button type="button" data-sens="high">HIGH</button>
-              </div>
+            <div class="setting sensitivity-setting">
+              <label for="sens-tilt">TILT SENSITIVITY <output data-sensitivity-value="tilt">100%</output></label>
+              <input type="range" class="sensitivity-bar" id="sens-tilt" data-sensitivity="tilt" aria-label="TILT SENSITIVITY" min="50" max="200" step="1" value="100">
             </div>
-            <div class="setting setting-wide">
-              <label>NACELLE SENSITIVITY</label>
-              <div class="segmented small three" id="pauseNacSens">
-                <button type="button" data-nacsens="low">LOW</button>
-                <button type="button" data-nacsens="standard" class="active">STD</button>
-                <button type="button" data-nacsens="high">HIGH</button>
-              </div>
+            <div class="setting sensitivity-setting">
+              <label for="sens-stick">STICK SENSITIVITY <output data-sensitivity-value="stick">100%</output></label>
+              <input type="range" class="sensitivity-bar" id="sens-stick" data-sensitivity="stick" aria-label="STICK SENSITIVITY" min="50" max="200" step="1" value="100">
+            </div>
+            <div class="setting sensitivity-setting">
+              <label for="sens-nacelle">NACELLE SENSITIVITY <output data-sensitivity-value="nacelle">100%</output></label>
+              <input type="range" class="sensitivity-bar" id="sens-nacelle" data-sensitivity="nacelle" aria-label="NACELLE SENSITIVITY" min="50" max="200" step="1" value="100">
+            </div>
+            <div class="setting sensitivity-setting">
+              <label for="sens-throttle">THROTTLE SENSITIVITY <output data-sensitivity-value="throttle">100%</output></label>
+              <input type="range" class="sensitivity-bar" id="sens-throttle" data-sensitivity="throttle" aria-label="THROTTLE SENSITIVITY" min="50" max="200" step="1" value="100">
+            </div>
+            <div class="setting sensitivity-setting">
+              <label for="sens-yaw">YAW SENSITIVITY <output data-sensitivity-value="yaw">100%</output></label>
+              <input type="range" class="sensitivity-bar" id="sens-yaw" data-sensitivity="yaw" aria-label="YAW SENSITIVITY" min="50" max="200" step="1" value="100">
+            </div>
+            <div class="setting sensitivity-setting">
+              <label for="sens-camera">CAMERA SENSITIVITY <output data-sensitivity-value="camera">100%</output></label>
+              <input type="range" class="sensitivity-bar" id="sens-camera" data-sensitivity="camera" aria-label="CAMERA SENSITIVITY" min="50" max="200" step="1" value="100">
             </div>
             <div class="setting setting-wide">
               <label>GRAPHICS QUALITY</label>
@@ -225,11 +232,11 @@
             <button id="abortBtn" class="btn-ghost" type="button">MISSIONS</button>
           </div>
           <div class="cheat">
-            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Tap the left edge bar to yaw left, the right edge bar to yaw right. Tap the same bar again to stop. One speed. If the tilt drifts, tap ZERO TILT on the tilt panel.</div>
-            <div><b>POWER</b> Hold + or − to add or cut power. The toggle returns to center when you let go. Hover needs about 76% power in free air.</div>
+            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Tap the left edge bar to yaw left, the right edge bar to yaw right. Tap the same bar again to stop. One speed. If the tilt drifts, pause and calibrate under Options.</div>
+            <div><b>POWER</b> Slide the lever up or down to add or cut power. Release it to center the lever; the selected power stays set. Hover needs about 76% power in free air.</div>
             <div><b>NACELLES</b> Drag the nacelle bar left or right to set the gradual tilt target between VTOL 90° and FWD 0°, or tap a preset (auto conversion about 11 seconds).</div>
             <div><b>CAMERA</b> Tap CAM to cycle CHASE, COCKPIT, WIDE, ORBIT and TOP. In ORBIT, drag the open view to look around. Double-tap the open view to re-center the camera.</div>
-            <div><b>OPTIONS</b> Pause (II) holds steering, tilt and nacelle sensitivity, and ZERO TILT calibration. Graphics quality is saved too. ASSIST holds game altitude during VTOL; manual power or conversion cancels it. Your flight saves automatically every 15 seconds and when paused.</div>
+            <div><b>OPTIONS</b> Pause (II) holds steering, all six sensitivity sliders, and ZERO TILT calibration. Graphics quality is saved too. ASSIST holds game altitude during VTOL; manual power or conversion cancels it. Your flight saves automatically every 15 seconds and when paused.</div>
           </div>
         </div>
       </section>

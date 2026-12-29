@@ -19,6 +19,7 @@ import {
 } from './physics';
 import { TiltController, TiltSensitivity, TiltNeutralPoint } from './tilt';
 import { SimAudio } from './audio';
+import { normalizeSensitivity, sensitivityGain, toggleDirection, stepThrottle, type ToggleDirection, type Sensitivity } from './power-toggle';
 import { MISSIONS, SITES, sitePosition, qualifiesLanding, advanceDwell, fuelAfter, rewardCareer, repairCareer, repairCost, canFly, EMPTY_CAREER, simFrameSeconds, assistThrottle, type MissionId, type MissionDef, type Career } from './operations';
 
 // ---------------------------------------------------------------------------
@@ -54,7 +55,7 @@ const steerTitle = $id('steerTitle');
 // ---------------------------------------------------------------------------
 type InputMode = 'tilt' | 'touch';
 type AppState = 'menu' | 'flying' | 'paused' | 'complete' | 'crashed';
-type NacelleSensitivity = 'low' | 'standard' | 'high';
+type NacelleSensitivity = Sensitivity;
 const PAD_TARGET = new THREE.Vector3(PAD01_X, BASE_ELEV + 2.0, PAD01_Z);
 
 function padTargetVec(): THREE.Vector3 { return PAD_TARGET; }
@@ -132,9 +133,9 @@ let camMode = 0;
 const ORBIT_ELEV_DEF = 0.24, ORBIT_ELEV_MIN = -0.12, ORBIT_ELEV_MAX = 1.35;
 let orbitYaw = 0;
 let orbitElev = ORBIT_ELEV_DEF;
-const NACELLE_SENS_GAIN: Record<NacelleSensitivity, number> = { low: 0.5, standard: 1, high: 2 };
-const NACELLE_SENS_NAME: Record<NacelleSensitivity, string> = { low: 'LOW', standard: 'STANDARD', high: 'HIGH' };
-let nacelleSensitivity: NacelleSensitivity = 'standard';
+let nacelleSensitivity: NacelleSensitivity = 100;
+type ExtraSensitivity = 'stick' | 'throttle' | 'yaw' | 'camera';
+const controlSensitivity: Record<ExtraSensitivity, Sensitivity> = {stick:100,throttle:100,yaw:100,camera:100};
 type Quality = 'low' | 'standard' | 'high';
 let quality: Quality = 'standard';
 let fps = 60, fuel=100, holdAltitude:number|null=null, lastSaveAt=0;
@@ -172,6 +173,7 @@ interface SavedOptions {
   steering: InputMode;
   tiltSensitivity: TiltSensitivity;
   nacelleSensitivity: NacelleSensitivity;
+  controlSensitivity: Record<ExtraSensitivity, Sensitivity>;
   neutral: TiltNeutralPoint | null;
   quality: Quality;
 }
@@ -193,6 +195,7 @@ function saveOptions(): void {
     steering: inputMode,
     tiltSensitivity: tilt.sensitivity,
     nacelleSensitivity,
+    controlSensitivity: {...controlSensitivity},
     neutral: savedNeutral, quality,
   };
   try { localStorage.setItem(OPTIONS_KEY, JSON.stringify(opts)); } catch { /* ignore */ }
@@ -200,8 +203,9 @@ function saveOptions(): void {
 function applySavedOptions(): void {
   const o = loadOptions();
   if (o.steering === 'tilt' || o.steering === 'touch') inputMode = o.steering;
-  if (o.tiltSensitivity && SENS_VALUES.includes(o.tiltSensitivity)) tilt.sensitivity = o.tiltSensitivity;
-  if (o.nacelleSensitivity && SENS_VALUES.includes(o.nacelleSensitivity)) nacelleSensitivity = o.nacelleSensitivity;
+  tilt.sensitivity=normalizeSensitivity(o.tiltSensitivity,73,147);
+  nacelleSensitivity=normalizeSensitivity(o.nacelleSensitivity);
+  for(const key of Object.keys(controlSensitivity) as ExtraSensitivity[]) controlSensitivity[key]=normalizeSensitivity(o.controlSensitivity?.[key]);
   if(o.quality && SENS_VALUES.includes(o.quality)) quality=o.quality;
   const n = o.neutral;
   if (n && typeof n === 'object' && Number.isFinite(n.roll) && Number.isFinite(n.pitch) && Number.isFinite(n.angle)) {
@@ -314,7 +318,7 @@ function showToast(msg: string, duration = 2500): void {
 // ---------------------------------------------------------------------------
 // Input mode UI
 // ---------------------------------------------------------------------------
-const TILT_MENU_HINT = 'Allow motion access when asked. Hold the phone naturally and tilt to steer. To re-center in flight, tap ZERO TILT on the tilt panel.';
+const TILT_MENU_HINT = 'Allow motion access when asked. Hold the phone naturally and tilt to steer. Calibration is available in Options.';
 const STICK_MENU_HINT = 'Use the left joystick to roll and pitch. The power toggle and the nacelle bar are under your right thumb.';
 
 function updateInputModeUI(): void {
@@ -330,8 +334,13 @@ function updateInputModeUI(): void {
 
 function updateOptionButtons(): void {
   document.querySelectorAll<HTMLButtonElement>('#pauseQuality button').forEach(b=>b.classList.toggle('active',b.dataset.quality===quality));
-  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSens button').forEach(b => b.classList.toggle('active', b.dataset.sens === tilt.sensitivity));
-  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseNacSens button').forEach(b => b.classList.toggle('active', b.dataset.nacsens === nacelleSensitivity));
+  pauseOverlay.querySelectorAll<HTMLInputElement>('[data-sensitivity]').forEach(input=>{
+    const key=input.dataset.sensitivity!;
+    const v=key==='tilt'?tilt.sensitivity:key==='nacelle'?nacelleSensitivity:controlSensitivity[key as ExtraSensitivity];
+    input.value=String(v);
+    const output=pauseOverlay.querySelector<HTMLOutputElement>(`[data-sensitivity-value="${key}"]`);
+    if(output)output.value=`${v}%`;
+  });
 }
 
 // Enable motion and restore the saved neutral pose when the screen orientation matches.
@@ -610,7 +619,7 @@ function kbdYaw(): number {
   if (yawLatch === 'left') v -= 1;
   if (keys.has('KeyE')) v += 1;
   if (keys.has('KeyQ')) v -= 1;
-  return clamp(v, -1, 1);
+  return clamp(v, -1, 1)*sensitivityGain(controlSensitivity.yaw);
 }
 
 function updateSteering(dt: number): void {
@@ -619,16 +628,17 @@ function updateSteering(dt: number): void {
   if (inputMode === 'tilt') {
     if (tilt.enabled && tilt.hasSignal) { r = tilt.roll; p = tilt.forward; }
   } else {
-    r = touchRoll; p = touchPitch;
+    const gain=sensitivityGain(controlSensitivity.stick); r=touchRoll*gain; p=touchPitch*gain;
   }
   r += kbdRoll();
   p += kbdPitch();
   appRoll = clamp(r, -1, 1);
   appPitch = clamp(p, -1, 1);
   if (appState !== 'flying') return;
-  if (powerHold) controls.throttle = clamp(controls.throttle + powerHold.dir * POWER_RATE * dt, 0, 1);
-  if (keys.has('KeyR') || keys.has('Equal')) controls.throttle = clamp(controls.throttle + 0.42 * dt, 0, 1);
-  if (keys.has('KeyF') || keys.has('Minus')) controls.throttle = clamp(controls.throttle - 0.42 * dt, 0, 1);
+  const gain=sensitivityGain(controlSensitivity.throttle);
+  controls.throttle=stepThrottle(controls.throttle,powerDir,dt,0.34*gain);
+  if (keys.has('KeyR') || keys.has('Equal')) controls.throttle=stepThrottle(controls.throttle,1,dt,.42*gain);
+  if (keys.has('KeyF') || keys.has('Minus')) controls.throttle=stepThrottle(controls.throttle,-1,dt,.42*gain);
 }
 
 function poseFromState(): OspreyPose {
@@ -938,10 +948,9 @@ function updateHudFast(): void {
     dot.style.transform = `translate(${(r * 26).toFixed(1)}px, ${(-p * 26).toFixed(1)}px)`;
     dot.classList.toggle('off', !live);
   }
-  // Throttle slider & power fill
+  // Actual power meter (the throttle rocker is independent).
   const pct = clamp(controls.throttle, 0, 1) * 100;
   $id('throttleFill').style.height = `${pct}%`;
-  $id('throttleKnob').style.bottom = `${pct}%`;
   // Nacelle bar
   const np = clamp(state.nacelleAngle / 90, 0, 1) * 100;
   $id('nacelleFill').style.width = `${np}%`;
@@ -1461,7 +1470,7 @@ function updateTiltHint(now: number): void {
     if (!tiltHint.classList.contains('hidden')) hideTiltHint();
     if (!tiltLiveAnnounced) {
       tiltLiveAnnounced = true;
-      showToast('TILT CONTROL LIVE · TAP ZERO TILT TO RE-CENTER', 2600);
+      showToast('TILT CONTROL LIVE · CALIBRATE IN OPTIONS', 2600);
     }
     return;
   }
@@ -1478,8 +1487,21 @@ const joystickEl = $id('joystick');
 const joyKnobEl = $id('joyKnob');
 let joyPointer: number | null = null;
 let joyMax = 34;
-const POWER_RATE = 0.34; // throttle change per second while a power toggle end is held
-let powerHold: { pointer: number; dir: 1 | -1; btn: HTMLElement } | null = null;
+let powerPointer: number|null=null;
+let powerDir: ToggleDirection=0;
+function setPowerDirection(dir:ToggleDirection):void {
+  if(dir===powerDir)return;
+  powerDir=dir;
+  const rocker=$id('powerToggle');
+  rocker.dataset.direction=String(dir);
+  rocker.setAttribute('aria-valuenow',String(dir));
+  rocker.setAttribute('aria-valuetext',dir===1?'Increasing power':dir===-1?'Decreasing power':'Neutral');
+  if(dir!==0){
+    holdAltitude=null;$id('assistBtn').textContent='ASSIST OFF';
+    controls.throttle=stepThrottle(controls.throttle,dir,0.02,sensitivityGain(controlSensitivity.throttle));
+    audio.click();
+  }
+}
 let nacellePointer: number | null = null;
 
 function resetJoystickVisual(): void {
@@ -1521,29 +1543,42 @@ function bindJoystick(): void {
 }
 
 function bindPowerToggle(): void {
-  const bind = (id: string, dir: 1 | -1) => {
-    const btn = $id(id);
-    btn.addEventListener('pointerdown', (e) => {
-      if (appState !== 'flying' || powerHold) return;
-      e.preventDefault();
-      btn.setPointerCapture(e.pointerId);
-      powerHold = { pointer: e.pointerId, dir, btn };
-      btn.classList.add('held');
-      holdAltitude=null; $id('assistBtn').textContent='ASSIST OFF';
-      controls.throttle = clamp(controls.throttle + dir * 0.02, 0, 1);
-      audio.click();
-    });
-    const end = (e: PointerEvent) => {
-      if (!powerHold || powerHold.pointer !== e.pointerId) return;
-      powerHold.btn.classList.remove('held');
-      powerHold = null;
-    };
-    btn.addEventListener('pointerup', end);
-    btn.addEventListener('pointercancel', end);
-    btn.addEventListener('lostpointercapture', end);
+  const rocker=$id('powerToggle');
+  const direction=(e:PointerEvent)=>{
+    const bounds=rocker.getBoundingClientRect();
+    return toggleDirection((e.clientY-bounds.top)/Math.max(1,bounds.height));
   };
-  bind('powerPlus', 1);
-  bind('powerMinus', -1);
+  rocker.addEventListener('pointerdown',e=>{
+    if(appState!=='flying'||powerPointer!==null)return;
+    e.preventDefault();
+    powerPointer=e.pointerId;
+    rocker.setPointerCapture(e.pointerId);
+    setPowerDirection(direction(e));
+  });
+  rocker.addEventListener('pointermove',e=>{
+    if(e.pointerId!==powerPointer)return;
+    e.preventDefault();
+    setPowerDirection(direction(e));
+  });
+  const end=(e:PointerEvent)=>{
+    if(e.pointerId!==powerPointer)return;
+    powerPointer=null;
+    setPowerDirection(0);
+  };
+  rocker.addEventListener('pointerup',end);
+  rocker.addEventListener('pointercancel',end);
+  rocker.addEventListener('lostpointercapture',end);
+  rocker.addEventListener('keydown',e=>{
+    if(appState!=='flying'||(e.key!=='ArrowUp'&&e.key!=='ArrowDown'))return;
+    e.preventDefault();e.stopPropagation();
+    if(powerPointer===null)setPowerDirection(e.key==='ArrowUp'?1:-1);
+  });
+  rocker.addEventListener('keyup',e=>{
+    if(e.key!=='ArrowUp'&&e.key!=='ArrowDown')return;
+    e.preventDefault();e.stopPropagation();
+    if(powerPointer===null)setPowerDirection(0);
+  });
+  rocker.addEventListener('blur',()=>{if(powerPointer===null)setPowerDirection(0);});
 }
 
 function bindNacelleSlider(): void {
@@ -1570,7 +1605,7 @@ function bindNacelleSlider(): void {
   slide.addEventListener('pointermove', (e) => {
     if (nacellePointer !== e.pointerId) return;
     e.preventDefault();
-    const gain = NACELLE_SENS_GAIN[nacelleSensitivity];
+    const gain = sensitivityGain(nacelleSensitivity);
     applyDeg(dragDeg + ((e.clientX - dragX) / dragWidth) * 90 * gain);
   });
   const end = (e: PointerEvent) => {
@@ -1596,36 +1631,18 @@ function setYawLatch(side: 'left' | 'right' | null): void {
 function releaseHeldControls(): void {
   keys.clear();
   setYawLatch(null);
-  if (powerHold) powerHold.btn.classList.remove('held');
-  powerHold = null;
+  powerPointer=null;setPowerDirection(0);
   joyPointer=null;touchRoll=0;touchPitch=0;resetJoystickVisual();
   nacellePointer = null;
   $id('nacelleSlide').classList.remove('dragging');
 }
 
-let tiltZeroReset = 0;
 function zeroTilt(): void {
   pendingNeutralSave = true;
   tilt.zero();
   noSignalSince = performance.now();
   updateHudFast();
 }
-// In-flight re-center from the tilt panel: one tap sets the current hold as neutral.
-function recenterTiltFromPanel(): void {
-  if (appState !== 'flying' || inputMode !== 'tilt') return;
-  zeroTilt();
-  audio.click();
-  showToast('TILT RE-CENTERED · NEUTRAL SAVED', 1400);
-  const btn = $id('tiltZero');
-  btn.textContent = 'ZEROED';
-  btn.classList.add('done');
-  window.clearTimeout(tiltZeroReset);
-  tiltZeroReset = window.setTimeout(() => {
-    btn.textContent = 'ZERO TILT';
-    btn.classList.remove('done');
-  }, 900);
-}
-
 function recenterCamera(fromTap = false): void {
   orbitYaw = 0;
   orbitElev = ORBIT_ELEV_DEF;
@@ -1676,8 +1693,9 @@ function bindCameraGestures(): void {
     if (orbitPointer !== e.pointerId) return;
     const dx = e.clientX - orbitX, dy = e.clientY - orbitY;
     orbitX = e.clientX; orbitY = e.clientY;
-    orbitYaw -= dx * 0.0075;
-    orbitElev = clamp(orbitElev + dy * 0.005, ORBIT_ELEV_MIN, ORBIT_ELEV_MAX);
+    const gain=sensitivityGain(controlSensitivity.camera);
+    orbitYaw -= dx * 0.0075*gain;
+    orbitElev = clamp(orbitElev + dy * 0.005*gain, ORBIT_ELEV_MIN, ORBIT_ELEV_MAX);
     e.preventDefault();
   }, { passive: false });
 
@@ -1779,7 +1797,6 @@ function bindUI(): void {
     updateHudSlow();
   });
   $id('camBtn').addEventListener('click', () => cycleCamera());
-  $id('tiltZero').addEventListener('click', () => recenterTiltFromPanel());
   $id('pauseZero').addEventListener('click', () => {
     zeroTilt();
     audio.click();
@@ -1816,23 +1833,15 @@ function bindUI(): void {
       updateInputModeUI();
     });
   });
-  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSens button').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const s = btn.dataset.sens as TiltSensitivity;
-      tilt.sensitivity = s;
-      tilt.zero();
+  pauseOverlay.querySelectorAll<HTMLInputElement>('[data-sensitivity]').forEach(input=>{
+    input.addEventListener('input',()=>{
+      const key=input.dataset.sensitivity!;
+      const value=normalizeSensitivity(Number(input.value));
+      if(key==='tilt')tilt.sensitivity=value;
+      else if(key==='nacelle')nacelleSensitivity=value;
+      else controlSensitivity[key as ExtraSensitivity]=value;
       updateOptionButtons();
       saveOptions();
-      audio.click();
-    });
-  });
-  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseNacSens button').forEach(btn => {
-    btn.addEventListener('click', () => {
-      nacelleSensitivity = btn.dataset.nacsens as NacelleSensitivity;
-      updateOptionButtons();
-      saveOptions();
-      pendingResumeToast = `NACELLE SENSITIVITY — ${NACELLE_SENS_NAME[nacelleSensitivity]}`;
-      audio.click();
     });
   });
 
@@ -1880,6 +1889,7 @@ function resumeFlight(): void {
 
 function bindKeyboard(): void {
   window.addEventListener('keydown', (e) => {
+    if(e.target instanceof HTMLInputElement && e.target.type==='range')return;
     const code = e.code;
     const gameKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'KeyZ', 'KeyX', 'KeyG', 'KeyC', 'KeyP', 'KeyT', 'KeyM', 'Enter'];
     if (gameKeys.includes(code)) e.preventDefault();
@@ -2042,9 +2052,11 @@ requestAnimationFrame((t) => { lastFrame = t; frame(t); });
   get camMode() { return camMode; },
   get orbit() { return { yaw: orbitYaw, elev: orbitElev }; },
   get nacelleSensitivity() { return nacelleSensitivity; },
+  get controlSensitivity() { return {...controlSensitivity}; },
+  get powerDirection() { return powerDir; },
   get savedNeutral() { return savedNeutral; },
   tilt, audio,
-  startMission, returnToMenu, openPause, resumeFlight, cycleCamera, recenterCamera, zeroTilt, recenterTiltFromPanel,
+  startMission, returnToMenu, openPause, resumeFlight, cycleCamera, recenterCamera, zeroTilt,
   setThrottle: (v: number) => { controls.throttle = clamp(v, 0, 1); },
   setNacelle: (v: number) => { controls.nacelleTarget = clamp(v, 0, 90); updateModeButtons(); },
   teleport: (x: number, y: number, z: number, headingDeg: number, speed: number, nacelle = 0) => {

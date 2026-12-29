@@ -6,7 +6,8 @@
 // Both are compared with the neutral pose captured at zero/calibration, so the
 // controls feel the same in portrait, landscape and folded/unfolded positions.
 
-export type TiltSensitivity = 'low' | 'standard' | 'high';
+import { sensitivityGain, type Sensitivity } from './power-toggle';
+export type TiltSensitivity = Sensitivity;
 
 // Neutral hold pose saved by the player. Angles are in screen axes, so the
 // screen angle is stored with them and a saved pose only applies when the
@@ -14,7 +15,6 @@ export type TiltSensitivity = 'low' | 'standard' | 'high';
 export interface TiltNeutralPoint { roll: number; pitch: number; angle: number; }
 
 // Degrees of physical tilt needed for full deflection.
-const SENS_DEG: Record<TiltSensitivity, number> = { low: 30, standard: 22, high: 15 };
 const DEADZONE = 0.06;
 
 function shapeInput(v: number): number {
@@ -30,7 +30,7 @@ export class TiltController {
   enabled = false;
   calibrated = false;
   hasSignal = false;
-  sensitivity: TiltSensitivity = 'standard';
+  sensitivity: TiltSensitivity = 100;
   roll = 0;
   forward = 0; // +1 = top tilted away from user / nose down
   rawRoll = 0;
@@ -69,7 +69,7 @@ export class TiltController {
     }
     const dRoll = wrapDeg(rollDeg - this.baseRollDeg);
     const dFwd = wrapDeg(pitchDeg - this.basePitchDeg);
-    const scale = SENS_DEG[this.sensitivity];
+    const scale = 22 / sensitivityGain(this.sensitivity);
     this.rawRoll = shapeInput(dRoll / scale);
     this.rawForward = shapeInput(dFwd / scale);
     this.lastSignal = performance.now();

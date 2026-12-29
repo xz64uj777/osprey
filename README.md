@@ -34,9 +34,9 @@ The built files go in `dist/`.
 
 ## How to fly
 
-- **Tilt** your phone to roll and pitch. Tilt is the default mode. If the tilt drifts, tap **ZERO TILT** on the tilt panel to set the current hold as neutral.
+- **Tilt** your phone to roll and pitch. Tilt is the default mode. If the tilt drifts, pause and tap **ZERO TILT** under Options to set the current hold as neutral.
 - If tilt is not available, use the **touch stick** on the left. Tap **USE TILT** to switch back.
-- **Power** is a self-centering toggle: hold **+** or **−** to add or cut thrust. When you let go, the toggle returns to center.
+- **Power** is a self-centering toggle: slide the vertical lever up or down to add or cut thrust. Release the lever to return it to center while retaining the selected thrust. The adjacent meter displays actual commanded power.
 - **Nacelles**: drag the nacelle bar left or right to set the gradual tilt target between **FWD 0°** and **VTOL 90°**. You can also tap the **FWD**, **CONV** and **VTOL** presets for an automatic conversion.
 - **Yaw**: tap the left or right edge bar to turn; tap the same bar again to stop.
 - **Camera**: tap **CAM** (or press **C**) to cycle **CHASE**, **COCKPIT**, **WIDE**, **ORBIT** and **TOP**. In **ORBIT**, drag the open view to look around the aircraft. Double-tap the open view to re-center the camera in any view.
@@ -47,11 +47,10 @@ The built files go in `dist/`.
 Tap **II** to pause and open the options. Here you can change:
 
 - **Steering** — tilt or touch stick.
-- **Tilt sensitivity** — low, standard or high.
-- **Nacelle sensitivity** — low, standard or high. This sets how far a drag on the nacelle bar moves the nacelles. At **STD**, one full bar width of drag sweeps 0–90°.
-- **Tilt calibration** — tap **ZERO TILT** to set the current hold position as neutral. You can also do this in flight with the **ZERO TILT** button on the tilt panel.
+- **Sensitivity bars** — adjustable 50–200% sliders for tilt, touch stick, nacelles, throttle, yaw and camera orbit. 100% preserves the standard behavior.
+- **Tilt calibration** — tap **ZERO TILT** to set the current hold position as neutral.
 
-The game saves the steering mode, both sensitivities and the tilt neutral point on your device. They load again on your next visit.
+The game saves the steering mode, all six sensitivities and the tilt neutral point on your device. They load again on your next visit.
 
 Keyboard keys work on a desktop for testing: arrow keys or WASD to steer, Q/E for yaw, R/F for power, 1-3 for nacelle presets, T to re-center tilt, G for gear, C for camera.
 
