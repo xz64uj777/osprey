@@ -1,0 +1,1850 @@
+import '@fontsource/barlow-condensed/500.css';
+import '@fontsource/barlow-condensed/600.css';
+import '@fontsource/barlow-condensed/700.css';
+import '@fontsource/barlow-condensed/800.css';
+import '@fontsource/ibm-plex-mono/400.css';
+import '@fontsource/ibm-plex-mono/500.css';
+import '@fontsource/ibm-plex-mono/600.css';
+import './style.css';
+import * as THREE from 'three';
+import { OspreyModel, OspreyPose } from './aircraft';
+import {
+  World, createWorld, createGate, createPadBeacon, groundInfo, terrainHeight, BASE_ELEV,
+  PAD01_X, PAD01_Z, PAD01_RADIUS, onPad01,
+} from './world';
+import {
+  FlightState, Controls, SimEnv, TouchdownInfo, createState, stepPhysics, updateTelemetry,
+  GEAR_HEIGHT, hoverTrimPower, clamp, lerp, rad, MASS, G, WING_AREA, RHO0,
+} from './physics';
+import { TiltController, TiltSensitivity } from './tilt';
+import { SimAudio } from './audio';
+
+// ---------------------------------------------------------------------------
+// DOM helpers
+// ---------------------------------------------------------------------------
+const $id = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+const sceneCanvas = $id<HTMLCanvasElement>('scene');
+const hudCanvas = $id<HTMLCanvasElement>('hudCanvas');
+const hudCtx = hudCanvas.getContext('2d')!;
+const compassCanvas = $id<HTMLCanvasElement>('compassCanvas');
+const menuEl = $id('menu');
+const hudEl = $id('hud');
+const missionGrid = $id('missionGrid');
+const launchBtn = $id<HTMLButtonElement>('launchBtn');
+const launchLabel = $id('launchLabel');
+const launchHint = $id('launchHint');
+const steerNote = $id('steerNote');
+const steerSelect = $id('steerSelect');
+const pauseOverlay = $id('pauseOverlay');
+const resultOverlay = $id('resultOverlay');
+const tiltHint = $id('tiltHint');
+const toastEl = $id('toast');
+const warningEl = $id('warning');
+const rotateNote = $id('rotateNote');
+const menuFoot = document.querySelector<HTMLElement>('.menu-foot')!;
+const camLabel = $id('camLabel');
+const tiltWrap = $id('tiltWrap');
+const joyWrap = $id('joyWrap');
+const steerTitle = $id('steerTitle');
+
+// ---------------------------------------------------------------------------
+// Mission metadata
+// ---------------------------------------------------------------------------
+type MissionId = 'checkride' | 'hover' | 'coast' | 'free';
+type InputMode = 'tilt' | 'touch';
+type AppState = 'menu' | 'flying' | 'paused' | 'complete' | 'crashed';
+
+interface MissionDef { id: MissionId; code: string; tag: string; title: string; desc: string; }
+
+const MISSIONS: MissionDef[] = [
+  { id: 'checkride', code: '01', tag: 'FULL PROFILE', title: 'CHECKRIDE', desc: 'Lift off, convert to forward flight, hit Gate Alpha, then land back on Pad 01.' },
+  { id: 'hover', code: '02', tag: 'PRECISION', title: 'HOVER TRIAL', desc: 'Hold a steady hover over Pad 01 for 15 seconds. Then set down softly.' },
+  { id: 'coast', code: '03', tag: '3 GATES', title: 'COAST RUN', desc: 'Fly three gates along the coast in forward flight. Fastest time wins.' },
+  { id: 'free', code: '04', tag: 'SANDBOX', title: 'FREE FLIGHT', desc: 'No rules. Explore the coast, test the envelope, and land when you like.' },
+];
+
+const COAST_GATE_DEFS: { pos: THREE.Vector3; label: string }[] = [
+  { pos: new THREE.Vector3(1050, 345, 300), label: 'GATE 1' },
+  { pos: new THREE.Vector3(3100, 345, 640), label: 'GATE 2' },
+  { pos: new THREE.Vector3(5000, 355, -40), label: 'GATE 3' },
+];
+const ALPHA_GATE_POS = new THREE.Vector3(1380, Math.max(terrainHeight(1380, -1380) + 150, 265), -1380);
+const ALPHA_GATE_NORMAL = new THREE.Vector3(ALPHA_GATE_POS.x, 0, ALPHA_GATE_POS.z).normalize();
+const PAD_TARGET = new THREE.Vector3(PAD01_X, BASE_ELEV + 2.0, PAD01_Z);
+
+function padTargetVec(): THREE.Vector3 { return PAD_TARGET; }
+
+// ---------------------------------------------------------------------------
+// Local persistence: best times per mission
+// ---------------------------------------------------------------------------
+function loadBest(): Partial<Record<MissionId, number>> {
+  try {
+    const raw = localStorage.getItem('osprey-best-v1');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed ? parsed : {};
+  } catch { return {}; }
+}
+function saveBest(id: MissionId, seconds: number): void {
+  const prev = bestTimes[id];
+  if (prev == null || seconds < prev) {
+    bestTimes[id] = seconds;
+    try { localStorage.setItem('osprey-best-v1', JSON.stringify(bestTimes)); } catch { /* ignore */ }
+  }
+}
+let bestTimes = loadBest();
+
+function fmtTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+function fmtTimeTenths(sec: number): string {
+  const s = Math.max(0, sec);
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Renderer, scene, world, aircraft
+// ---------------------------------------------------------------------------
+let renderer: THREE.WebGLRenderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas: sceneCanvas, antialias: true, powerPreference: 'high-performance', alpha: false });
+} catch (err) {
+  document.body.innerHTML = '<div style="padding:24px;font-family:monospace;color:#fff">This device could not start WebGL. Close other apps and reload.</div>';
+  throw err;
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(58, 1, 0.08, 22000);
+camera.position.set(30, 26, 34);
+scene.add(camera);
+
+const world: World = createWorld(scene);
+const osprey = new OspreyModel();
+scene.add(osprey.group);
+const padBeacon = createPadBeacon(scene);
+
+// ---------------------------------------------------------------------------
+// Global simulation state
+// ---------------------------------------------------------------------------
+const tilt = new TiltController();
+const audio = new SimAudio();
+
+let appState: AppState = 'menu';
+let selectedMission: MissionId = 'checkride';
+let currentMission: MissionId = 'checkride';
+let inputMode: InputMode = 'tilt';
+let camMode = 0;
+let launching = false;
+let elapsed = 0;
+let lastFrame = performance.now();
+let accumulator = 0;
+const FIXED_DT = 1 / 90;
+let hudSlowTimer = 0;
+
+const controls: Controls = { throttle: 0.12, nacelleTarget: 90, pitch: 0, roll: 0, yaw: 0, gearDown: true };
+const env: SimEnv = { groundHeight: BASE_ELEV, slope: 0, wind: new THREE.Vector3(), onPad: true };
+
+const showcasePos = new THREE.Vector3(PAD01_X, BASE_ELEV + GEAR_HEIGHT + 0.015, PAD01_Z);
+const showcaseQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -rad(42), 0, 'YXZ'));
+let state: FlightState = createState(showcasePos, 42, 0, 90, 0.1);
+
+// applied steering values (tilt / stick / keys)
+let appRoll = 0, appPitch = 0, yawSmoothed = 0;
+let touchRoll = 0, touchPitch = 0;
+const keys = new Set<string>();
+const yawButtons = { left: new Set<number>(), right: new Set<number>() };
+
+// touch-down tracking
+let prevTouchdownRef: TouchdownInfo | null = null;
+let lastTouchdown: (TouchdownInfo & { time: number; x: number; z: number; onPad01: boolean }) | null = null;
+
+interface GateInst { group: THREE.Group; pos: THREE.Vector3; label: string; passed: boolean; }
+interface Runtime {
+  id: MissionId;
+  step: number;
+  stepCount: number;
+  stepEnteredAt: number;
+  stepStartDist: number;
+  condTimer: number;
+  holdTimer: number;
+  holdOutsideTimer: number;
+  holdOffsetSum: number;
+  holdOffsetCount: number;
+  gates: GateInst[];
+  lastPadTouchAt: number;
+  maxKias: number;
+  maxAltFt: number;
+  maxG: number;
+  progress: number;
+  stepLabel: string;
+  stepText: string;
+  targetPos: THREE.Vector3 | null;
+  targetLabel: string;
+  targetKind: 'gate' | 'pad' | '';
+  landSink: number;
+  landSpeed: number;
+  landOffset: number;
+  gatesCleared: number;
+  done: boolean;
+  resultAt: number;
+  freeLandedOnce: boolean;
+}
+function blankRuntime(id: MissionId): Runtime {
+  return {
+    id, step: 0, stepCount: 1, stepEnteredAt: 0, stepStartDist: 0, condTimer: 0,
+    holdTimer: 0, holdOutsideTimer: 0, holdOffsetSum: 0, holdOffsetCount: 0,
+    gates: [], lastPadTouchAt: -1, maxKias: 0, maxAltFt: 0, maxG: 1,
+    progress: 0, stepLabel: 'STEP 1', stepText: '', targetPos: null, targetLabel: '', targetKind: '',
+    landSink: 0, landSpeed: 0, landOffset: 0, gatesCleared: 0, done: false, resultAt: 0, freeLandedOnce: false,
+  };
+}
+let runtime: Runtime = blankRuntime('checkride');
+
+// camera smoothing
+const camPos = new THREE.Vector3();
+const camTarget = new THREE.Vector3();
+const camUp = new THREE.Vector3(0, 1, 0);
+let camSnap = true;
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _e1 = new THREE.Euler();
+const _wind = new THREE.Vector3();
+
+// toast / timers
+let toastTimeout = 0;
+let resultTimeout = 0;
+let noSignalSince = 0;
+let tiltHintDismissed = false;
+let tiltLiveAnnounced = false;
+let pendingResumeToast = '';
+let lastWarnText = '';
+let lastWarnBeep = -10;
+let lastSpokenTouchdown = -1;
+let lastPhaseText = '';
+let hudSlowUnlocked = true;
+
+function showToast(msg: string, duration = 2500): void {
+  toastEl.textContent = msg;
+  toastEl.classList.remove('hidden');
+  toastEl.style.opacity = '1';
+  window.clearTimeout(toastTimeout);
+  toastTimeout = window.setTimeout(() => {
+    toastEl.style.opacity = '0';
+    window.setTimeout(() => { if (toastEl.style.opacity === '0') toastEl.classList.add('hidden'); }, 240);
+  }, duration);
+}
+
+// ---------------------------------------------------------------------------
+// Input mode UI
+// ---------------------------------------------------------------------------
+const TILT_MENU_HINT = 'Allow motion access when asked. Hold the phone naturally and tilt to steer. Tap ZERO TILT anytime to re-center.';
+const STICK_MENU_HINT = 'Use the left joystick to roll and pitch. The power slider and nacelle presets are under your right thumb.';
+
+function updateInputModeUI(): void {
+  steerSelect.querySelectorAll<HTMLButtonElement>('button').forEach(b => b.classList.toggle('active', b.dataset.mode === inputMode));
+  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSteer button').forEach(b => b.classList.toggle('active', b.dataset.mode === inputMode));
+  steerNote.textContent = inputMode === 'tilt' ? 'Tilt your phone like the yoke' : 'Drag the on-screen stick';
+  launchHint.textContent = inputMode === 'tilt' ? TILT_MENU_HINT : STICK_MENU_HINT;
+  tiltWrap.classList.toggle('hidden', inputMode !== 'tilt');
+  joyWrap.classList.toggle('hidden', inputMode !== 'touch');
+  steerTitle.textContent = inputMode === 'tilt' ? 'TILT CONTROL' : 'TOUCH STICK';
+  if (inputMode === 'touch') { touchRoll = 0; touchPitch = 0; resetJoystickVisual(); }
+}
+
+async function setInputMode(mode: InputMode, requestPermission = false): Promise<boolean> {
+  let next = mode;
+  if (next === 'tilt' && requestPermission) {
+    const ok = await tilt.enable();
+    if (!ok) next = 'touch';
+  }
+  if (next === 'touch') tilt.disable();
+  inputMode = next;
+  updateInputModeUI();
+  if (appState === 'flying') {
+    if (inputMode === 'tilt') {
+      noSignalSince = performance.now();
+      tiltHintDismissed = false;
+      tiltLiveAnnounced = false;
+    }
+    hideTiltHint();
+  }
+  return next === mode;
+}
+
+// ---------------------------------------------------------------------------
+// Menu UI
+// ---------------------------------------------------------------------------
+function renderMissions(): void {
+  missionGrid.innerHTML = '';
+  for (const m of MISSIONS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mission-card' + (selectedMission === m.id ? ' active' : '');
+    btn.dataset.mission = m.id;
+    const best = bestTimes[m.id];
+    const tag = best != null ? `BEST ${fmtTime(best)}` : m.tag;
+    const tagCls = best != null ? 'mc-tag best' : 'mc-tag';
+    btn.innerHTML = `<div class="mc-top"><span class="mc-code">${m.code}</span><span class="${tagCls}">${tag}</span></div><h3>${m.title}</h3><p>${m.desc}</p>`;
+    btn.addEventListener('click', () => {
+      if (appState !== 'menu') return;
+      selectedMission = m.id;
+      audio.init(); audio.click();
+      renderMissions();
+      updateLaunchLabel();
+    });
+    missionGrid.appendChild(btn);
+  }
+}
+function currentDef(): MissionDef { return MISSIONS.find(m => m.id === selectedMission)!; }
+function updateLaunchLabel(): void {
+  launchLabel.textContent = `LAUNCH ${currentDef().title}`;
+}
+function updateMenuFoot(): void {
+  const portrait = window.innerWidth / window.innerHeight < 0.82;
+  menuFoot.textContent = portrait
+    ? 'TIP: UNFOLD OR TURN SIDEWAYS FOR THE FULL COCKPIT VIEW · PROCEDURAL FLIGHT MODEL'
+    : 'PROCEDURAL FLIGHT MODEL · NOT FOR REAL-WORLD FLIGHT TRAINING';
+}
+
+// ---------------------------------------------------------------------------
+// Gates & targets
+// ---------------------------------------------------------------------------
+let gatePulseTime = 0;
+function clearGates(): void {
+  for (const g of runtime.gates) scene.remove(g.group);
+  runtime.gates = [];
+}
+function spawnGatesForMission(id: MissionId): void {
+  clearGates();
+  if (id === 'checkride') {
+    const grp = createGate(ALPHA_GATE_POS, ALPHA_GATE_NORMAL, 55);
+    scene.add(grp);
+    runtime.gates.push({ group: grp, pos: ALPHA_GATE_POS.clone(), label: 'GATE ALPHA', passed: false });
+  } else if (id === 'coast') {
+    let prev = new THREE.Vector3(-520, 345, 255);
+    for (const def of COAST_GATE_DEFS) {
+      const normal = def.pos.clone().sub(prev); normal.y = 0; normal.normalize();
+      const grp = createGate(def.pos, normal, 55);
+      scene.add(grp);
+      runtime.gates.push({ group: grp, pos: def.pos.clone(), label: def.label, passed: false });
+      prev = def.pos.clone();
+    }
+  }
+  refreshGateVisuals();
+}
+function refreshGateVisuals(): void {
+  for (let i = 0; i < runtime.gates.length; i++) {
+    const g = runtime.gates[i];
+    const active = !g.passed && ((runtime.id === 'checkride' && runtime.step === 2) || (runtime.id === 'coast' && runtime.step === i));
+    g.group.visible = !g.passed;
+    const ringMat = g.group.userData.ringMat as THREE.MeshBasicMaterial;
+    const innerMat = g.group.userData.innerMat as THREE.MeshBasicMaterial;
+    const beamMat = g.group.userData.beamMat as THREE.MeshBasicMaterial;
+    ringMat.color.setHex(active ? 0xffbf52 : 0x8fe7c0);
+    ringMat.opacity = active ? 0.96 : 0.3;
+    innerMat.color.setHex(active ? 0xffdc9a : 0x8fe7c0);
+    innerMat.opacity = active ? 0.34 : 0.05;
+    beamMat.color.setHex(active ? 0xffcf7a : 0x8fe7c0);
+    beamMat.opacity = active ? 0.085 : 0.022;
+    g.group.scale.setScalar(1);
+  }
+}
+function updateGatePulse(t: number): void {
+  for (let i = 0; i < runtime.gates.length; i++) {
+    const g = runtime.gates[i];
+    const active = !g.passed && ((runtime.id === 'checkride' && runtime.step === 2) || (runtime.id === 'coast' && runtime.step === i));
+    if (active) g.group.scale.setScalar(1 + 0.018 * Math.sin(t * 3.0));
+  }
+  padBeacon.visible = runtime.targetKind === 'pad' && (appState === 'flying' || appState === 'complete');
+  if (padBeacon.visible) {
+    const ring = padBeacon.children[0] as THREE.Mesh;
+    const m = ring.material as THREE.MeshBasicMaterial;
+    m.opacity = 0.26 + 0.2 * (0.5 + 0.5 * Math.sin(t * 2.6));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Mission start / stop
+// ---------------------------------------------------------------------------
+function windAt(p: THREE.Vector3, t: number, out: THREE.Vector3): THREE.Vector3 {
+  // Wind from 250 deg at 3 kt, slightly stronger and gusty with height.
+  const dirX = Math.sin(rad(70)), dirZ = -Math.cos(rad(70));
+  const base = 1.54 * (0.8 + 0.35 * clamp(p.y / 900, 0, 1));
+  const gust = 1 + 0.22 * Math.sin(t * 0.53 + 0.4) + 0.1 * Math.sin(t * 1.31);
+  return out.set(dirX * base * gust, 0, dirZ * base * gust);
+}
+
+function startMission(id: MissionId): void {
+  currentMission = id;
+  runtime = blankRuntime(id);
+  clearGates();
+  prevTouchdownRef = null;
+  lastTouchdown = null;
+  camMode = 0;
+  camLabel.textContent = 'CHASE';
+  camSnap = true;
+  controls.gearDown = true;
+  controls.nacelleTarget = 90;
+  controls.yaw = 0;
+  yawSmoothed = 0;
+  keys.clear();
+  yawButtons.left.clear(); yawButtons.right.clear();
+  appRoll = 0; appPitch = 0; touchRoll = 0; touchPitch = 0;
+  resetJoystickVisual();
+  accumulator = 0;
+  lastFrame = performance.now();
+  resultShown = false;
+  lastWarnText = '';
+  lastSpokenTouchdown = -1;
+  window.clearTimeout(resultTimeout);
+  window.clearTimeout(toastTimeout);
+  toastEl.classList.add('hidden');
+  resultOverlay.classList.add('hidden');
+  pauseOverlay.classList.add('hidden');
+
+  let heading = 42, speed = 0, nacelle = 90;
+  if (id === 'checkride' || id === 'free') {
+    const pos = new THREE.Vector3(PAD01_X, BASE_ELEV + GEAR_HEIGHT + 0.015, PAD01_Z);
+    state = createState(pos, 42, 0, 90, 0.1);
+    state.onGround = true; state.gearPos = 1; state.gearDown = true;
+    controls.throttle = 0.1;
+    runtime.stepCount = id === 'checkride' ? 4 : 1;
+  } else if (id === 'hover') {
+    const agl = 38;
+    const pos = new THREE.Vector3(PAD01_X, BASE_ELEV + GEAR_HEIGHT + agl, PAD01_Z);
+    const trim = hoverTrimPower(agl);
+    state = createState(pos, 42, 0, 90, trim);
+    state.onGround = false; state.gearPos = 1; state.gearDown = true;
+    controls.throttle = trim;
+    runtime.stepCount = 2;
+  } else {
+    // Coast Run: forward flight along the coast.
+    const pos = new THREE.Vector3(-520, 353, 255);
+    heading = 82; speed = 100; nacelle = 0;
+    state = createState(pos, heading, speed, 0, 0.62);
+    state.onGround = false; state.gearPos = 1; state.gearDown = true;
+    controls.throttle = 0.62;
+    controls.nacelleTarget = 0;
+    runtime.stepCount = COAST_GATE_DEFS.length;
+  }
+  controls.nacelleTarget = nacelle;
+  controls.gearDown = true;
+
+  spawnGatesForMission(id);
+  updateEnv();
+  updateTelemetry(state, env);
+  // Snap visuals to spawn before the first frame.
+  osprey.group.position.copy(state.pos);
+  osprey.group.quaternion.copy(state.quat);
+  osprey.update(1 / 60, poseFromState());
+
+  appState = 'flying';
+  selectedMission = id;
+  menuEl.classList.add('hidden');
+  hudEl.classList.remove('hidden');
+  hideTiltHint();
+  noSignalSince = performance.now();
+  tiltHintDismissed = false;
+  tiltLiveAnnounced = false;
+  noSignalSince = performance.now();
+  accumulator = 0;
+  lastFrame = performance.now();
+  lastHudUpdate = 0;
+  pendingResumeToast = '';
+  audio.setActive(true);
+  if (inputMode === 'touch') {
+    showToast(id === 'hover' ? 'FEATHER THE POWER SLIDER TO HOLD ALTITUDE' : 'DRAG THE RIGHT SLIDER FOR POWER', 2800);
+  }
+  updateInputModeUI();
+  refreshGateVisuals();
+  updateModeButtons();
+  updateMission(0);
+  updateHudSlow();
+  updateHudFast();
+}
+
+function returnToMenu(): void {
+  appState = 'menu';
+  window.clearTimeout(resultTimeout);
+  window.clearTimeout(toastTimeout);
+  resultOverlay.classList.add('hidden');
+  pauseOverlay.classList.add('hidden');
+  hudEl.classList.add('hidden');
+  menuEl.classList.remove('hidden');
+  hideTiltHint();
+  clearGates();
+  runtime = blankRuntime('checkride');
+  prevTouchdownRef = null;
+  lastTouchdown = null;
+  audio.setActive(false);
+  audio.update(0.1, 0, false, false);
+  bestTimes = loadBest();
+  renderMissions();
+  updateLaunchLabel();
+  updateHudVisibility();
+  camSnap = true;
+  window.clearTimeout(resultTimeout);
+  updateInputModeUI();
+  updateMenuFoot();
+}
+
+let resultShown = false;
+function completeMission(): void {
+  if (appState !== 'flying') return;
+  runtime.done = true;
+  runtime.resultAt = state.flightTime;
+  appState = 'complete';
+  const sink = runtime.landSink || (lastTouchdown ? lastTouchdown.sinkRate : 0);
+  void sink;
+  if (currentMission !== 'free') saveBest(currentMission, state.flightTime);
+  audio.success();
+  audio.setActive(false);
+  fillResult(false);
+  window.clearTimeout(resultTimeout);
+  resultTimeout = window.setTimeout(() => {
+    if (appState === 'complete') resultOverlay.classList.remove('hidden');
+  }, 520);
+  updateHudSlow();
+}
+
+function handleCrash(): void {
+  if (appState !== 'flying') return;
+  appState = 'crashed';
+  runtime.resultAt = state.flightTime;
+  audio.crash();
+  audio.setActive(false);
+  fillResult(true);
+  window.clearTimeout(resultTimeout);
+  resultTimeout = window.setTimeout(() => {
+    if (appState === 'crashed') resultOverlay.classList.remove('hidden');
+  }, 760);
+  updateHudSlow();
+}
+
+// ---------------------------------------------------------------------------
+// Simulation step
+// ---------------------------------------------------------------------------
+function updateEnv(): void {
+  const gi = groundInfo(state.pos.x, state.pos.z);
+  env.groundHeight = gi.height;
+  env.slope = gi.slope;
+  env.onPad = gi.onPad;
+  windAt(state.pos, state.flightTime, _wind);
+  env.wind.copy(_wind);
+}
+
+function kbdRoll(): number {
+  let v = 0;
+  if (keys.has('ArrowRight') || keys.has('KeyD')) v += 1;
+  if (keys.has('ArrowLeft') || keys.has('KeyA')) v -= 1;
+  return v;
+}
+function kbdPitch(): number {
+  let v = 0;
+  if (keys.has('ArrowUp') || keys.has('KeyW')) v += 1; // push / nose down
+  if (keys.has('ArrowDown') || keys.has('KeyS')) v -= 1; // pull / nose up
+  return v;
+}
+function kbdYaw(): number {
+  let v = 0;
+  v += yawButtons.right.size > 0 ? 1 : 0;
+  v -= yawButtons.left.size > 0 ? 1 : 0;
+  if (keys.has('KeyE')) v += 1;
+  if (keys.has('KeyQ')) v -= 1;
+  return clamp(v, -1, 1);
+}
+
+function updateSteering(dt: number): void {
+  tilt.update(dt);
+  let r = 0, p = 0;
+  if (inputMode === 'tilt') {
+    if (tilt.enabled && tilt.hasSignal) { r = tilt.roll; p = tilt.forward; }
+  } else {
+    r = touchRoll; p = touchPitch;
+  }
+  r += kbdRoll();
+  p += kbdPitch();
+  appRoll = clamp(r, -1, 1);
+  appPitch = clamp(p, -1, 1);
+  if (appState !== 'flying') return;
+  if (keys.has('KeyR') || keys.has('Equal')) controls.throttle = clamp(controls.throttle + 0.42 * dt, 0, 1);
+  if (keys.has('KeyF') || keys.has('Minus')) controls.throttle = clamp(controls.throttle - 0.42 * dt, 0, 1);
+}
+
+function poseFromState(): OspreyPose {
+  return {
+    nacelleAngle: state.nacelleAngle,
+    gearPos: state.gearPos,
+    gearDown: state.gearDown,
+    spin: 0,
+    rotorPower: clamp(0.35 + state.engine * 0.65, 0, 1),
+    cockpit: camMode === 1,
+    rollInput: appRoll,
+    pitchInput: appPitch,
+    yawInput: controls.yaw,
+    elapsed,
+    airborne: !state.onGround && appState === 'flying',
+  };
+}
+
+function simulateStep(dt: number): void {
+  if (appState !== 'flying') return;
+  updateEnv();
+  controls.pitch = appPitch;
+  controls.roll = appRoll;
+  const yTarget = kbdYaw();
+  yawSmoothed += (yTarget - yawSmoothed) * (1 - Math.exp(-dt * 9));
+  if (Math.abs(yawSmoothed) < 0.002) yawSmoothed = 0;
+  controls.yaw = yawSmoothed;
+
+  stepPhysics(state, controls, dt, env);
+
+  // Touchdown tracking
+  if (state.touchdown && state.touchdown !== prevTouchdownRef) {
+    prevTouchdownRef = state.touchdown;
+    lastTouchdown = {
+      ...state.touchdown,
+      time: state.flightTime,
+      x: state.pos.x,
+      z: state.pos.z,
+      onPad01: onPad01(state.pos.x, state.pos.z),
+    };
+    onTouchdown();
+  }
+  if (state.crashed) { handleCrash(); return; }
+
+  runtime.maxKias = Math.max(runtime.maxKias, state.kias);
+  runtime.maxAltFt = Math.max(runtime.maxAltFt, state.mslFt);
+  runtime.maxG = Math.max(runtime.maxG, Math.abs(state.gLoad));
+  updateMission(dt);
+}
+
+function onTouchdown(): void {
+  const lt = lastTouchdown;
+  if (!lt) return;
+  const sink = lt.sinkRate;
+  if (runtime.id === 'free' && !lt.onPad01) {
+    if (state.flightTime > 2) showToast(`TOUCHDOWN · ${Math.round(sink)} FT/MIN`, 2000);
+  } else if (runtime.id === 'free' && lt.onPad01) {
+    const gradeText = sink < 130 ? 'TEXTBOOK LANDING' : sink < 300 ? 'CLEAN LANDING' : sink < 600 ? 'SOLID LANDING' : 'FIRM LANDING';
+    if (state.flightTime > 3) { showToast(`${gradeText} · ${Math.round(sink)} FT/MIN`, 2600); audio.beep(); }
+  } else if (runtime.id === 'hover' && runtime.step === 0) {
+    showToast('HOLD NOT COMPLETE — LIFT OFF AND HOLD 15 S', 2400);
+  } else if (runtime.id === 'hover' && runtime.step === 1) {
+    if (!lt.onPad01) showToast('OFF TARGET — LIFT OFF AND LAND ON PAD 01', 2500);
+    else if (sink > 600) showToast(`TOO FIRM (${Math.round(sink)} FT/MIN) — LIFT OFF AND TRY AGAIN`, 2800);
+  } else if (runtime.id === 'checkride' && runtime.step === 3) {
+    if (!lt.onPad01) showToast('OFF TARGET — RETURN TO PAD 01', 2400);
+  }
+  void lastSpokenTouchdown;
+}
+
+function enterStep(step: number, toast?: string): void {
+  runtime.step = step;
+  runtime.stepEnteredAt = state.flightTime;
+  runtime.stepStartDist = 0;
+  runtime.condTimer = 0;
+  refreshGateVisuals();
+  if (toast) { showToast(toast, 2700); audio.beep(); }
+  updateHudSlow();
+}
+
+function setObjective(label: string, text: string, progress: number, targetPos: THREE.Vector3 | null, targetLabel: string, targetKind: 'gate' | 'pad' | ''): void {
+  runtime.stepLabel = label;
+  runtime.stepText = text;
+  runtime.progress = clamp(progress, 0, 1);
+  runtime.targetPos = targetPos;
+  runtime.targetLabel = targetLabel;
+  runtime.targetKind = targetKind;
+}
+
+function updateMission(dt: number): void {
+  const aglFt = state.agl * 3.28084;
+  switch (runtime.id) {
+    case 'checkride': {
+      if (runtime.step === 0) {
+        setObjective('STEP 1 / 4', 'Lift off and climb to 500 ft AGL', aglFt / 500, null, '', '');
+        if (!state.onGround && aglFt >= 500) enterStep(1, 'TRANSITION — SET NACELLE FWD 0° AND ACCELERATE');
+      } else if (runtime.step === 1) {
+        const nacP = clamp(1 - state.nacelleAngle / 90, 0, 1);
+        const spdP = clamp(state.kias / 140, 0, 1);
+        const okNow = state.nacelleAngle <= 2.5 && state.kias >= 140;
+        runtime.condTimer = okNow ? runtime.condTimer + dt : 0;
+        setObjective('STEP 2 / 4', 'Set nacelles FWD (0°) and accelerate past 140 KIAS', (nacP + spdP) / 2, null, '', '');
+        if (runtime.condTimer >= 0.45) enterStep(2, 'GATE ALPHA — FLY THROUGH THE RING');
+      } else if (runtime.step === 2) {
+        const g = runtime.gates[0];
+        if (!g) return;
+        const dist = state.pos.distanceTo(g.pos);
+        if (runtime.stepStartDist <= 0) runtime.stepStartDist = Math.max(dist, 1);
+        setObjective('STEP 3 / 4', 'Fly through GATE ALPHA', 1 - dist / runtime.stepStartDist, g.pos, 'GATE ALPHA', 'gate');
+        if (dist < 62) {
+          g.passed = true;
+          enterStep(3, 'GATE CLEAR — RETURN TO PAD 01 AND LAND');
+        }
+      } else {
+        const distH = Math.hypot(state.pos.x - PAD01_X, state.pos.z - PAD01_Z);
+        if (runtime.stepStartDist <= 0) runtime.stepStartDist = Math.max(distH, 1);
+        setObjective('STEP 4 / 4', 'Return to PAD 01 and land softly', 1 - distH / runtime.stepStartDist, padTargetVec(), 'PAD 01', 'pad');
+        const lt = lastTouchdown;
+        if (state.onGround && lt && lt.onPad01 && lt.time >= runtime.stepEnteredAt - 0.05 && onPad01(state.pos.x, state.pos.z) && state.groundSpeed < 12 && state.nacelleAngle > 60) {
+          runtime.landSink = lt.sinkRate; runtime.landSpeed = lt.groundSpeed; runtime.landOffset = Math.hypot(lt.x - PAD01_X, lt.z - PAD01_Z);
+          completeMission();
+        }
+      }
+      break;
+    }
+    case 'hover': {
+      if (runtime.step === 0) {
+        const padD = Math.hypot(state.pos.x - PAD01_X, state.pos.z - PAD01_Z);
+        const altOk = aglFt > 26 && aglFt < 195;
+        const inside = !state.onGround && padD < 26 && altOk && state.groundSpeed < 18 && state.nacelleAngle > 70;
+        if (inside) {
+          runtime.holdTimer += dt;
+          runtime.holdOffsetSum += padD;
+          runtime.holdOffsetCount += 1;
+          runtime.holdOutsideTimer = 0;
+        } else {
+          runtime.holdOutsideTimer += dt;
+          if (runtime.holdOutsideTimer > 0.6) runtime.holdTimer = Math.max(0, runtime.holdTimer - dt * 0.6);
+        }
+        const hold = Math.min(runtime.holdTimer, 15);
+        setObjective(`HOLD ${hold.toFixed(1)} / 15.0 S`, 'Hold a steady hover over PAD 01 for 15 s', hold / 15, padTargetVec(), 'PAD 01', 'pad');
+        if (runtime.holdTimer >= 15) {
+          runtime.holdTimer = 15;
+          enterStep(1, 'HOLD COMPLETE — SET DOWN GENTLY ON PAD 01');
+        }
+      } else {
+        const padD = Math.hypot(state.pos.x - PAD01_X, state.pos.z - PAD01_Z);
+        setObjective('STEP 2 / 2', `Set down gently on PAD 01 — ${Math.round(padD)} m to pad`, 1 - padD / 160, padTargetVec(), 'PAD 01', 'pad');
+        const lt = lastTouchdown;
+        const goodTouch = !!lt && lt.onPad01 && lt.time >= runtime.stepEnteredAt - 0.05 && lt.sinkRate <= 600 && Math.abs(lt.rollDeg) < 12;
+        if (state.onGround && goodTouch && onPad01(state.pos.x, state.pos.z) && state.groundSpeed < 10 && state.nacelleAngle > 60) {
+          runtime.landSink = lt!.sinkRate; runtime.landSpeed = lt!.groundSpeed; runtime.landOffset = Math.hypot(lt!.x - PAD01_X, lt!.z - PAD01_Z);
+          completeMission();
+        }
+      }
+      break;
+    }
+    case 'coast': {
+      const idx = clamp(runtime.step, 0, runtime.gates.length - 1);
+      const g = runtime.gates[idx];
+      if (!g) return;
+      const dist = state.pos.distanceTo(g.pos);
+      if (runtime.stepStartDist <= 0) runtime.stepStartDist = Math.max(dist, 1);
+      setObjective(`GATE ${idx + 1} / ${runtime.gates.length}`, `Fly through ${g.label}`, 1 - dist / runtime.stepStartDist, g.pos, g.label, 'gate');
+      if (dist < 62) {
+        g.passed = true;
+        runtime.gatesCleared += 1;
+        if (idx >= runtime.gates.length - 1) completeMission();
+        else enterStep(idx + 1, `${g.label} CLEAR — NEXT GATE AHEAD`);
+      }
+      break;
+    }
+    default: {
+      setObjective('FREE FLIGHT', 'Explore the coast. Land on PAD 01 when ready.', 0, null, '', '');
+      break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HUD updates
+// ---------------------------------------------------------------------------
+let lastHudUpdate = 0;
+function updateModeButtons(): void {
+  document.querySelectorAll<HTMLButtonElement>('.preset').forEach(b => {
+    b.classList.toggle('active', Math.abs(Number(b.dataset.nacelle) - controls.nacelleTarget) < 1);
+  });
+}
+function updateHudVisibility(): void {
+  if (appState === 'menu') hudEl.classList.add('hidden');
+}
+
+function modeInfo(): { label: string; cls: string } {
+  if (state.crashed) return { label: 'LOST', cls: 'warn' };
+  if (state.onGround) return { label: 'GROUND', cls: 'hover' };
+  if (state.stall > 0.35 && state.aoa > 0.3 && state.nacelleAngle < 70) return { label: 'STALL', cls: 'warn' };
+  if (state.nacelleAngle >= 70) return { label: 'HOVER', cls: 'hover' };
+  if (state.nacelleAngle <= 20) return { label: 'FORWARD', cls: '' };
+  return { label: 'CONVERSION', cls: '' };
+}
+
+function warningForState(): { text: string; danger: boolean } | null {
+  if (appState !== 'flying' || state.crashed) return null;
+  const aglFt = state.agl * 3.28084;
+  const sinking = state.verticalSpeedFpm;
+  if (!state.onGround && aglFt < 260 && sinking < -900 && state.nacelleAngle < 75) {
+    return { text: 'TERRAIN — PULL UP / ADD POWER', danger: true };
+  }
+  if (!state.onGround && state.stall > 0.35 && state.aoa > 0.3 && state.nacelleAngle < 70 && aglFt > 20) {
+    return { text: 'STALL — LOWER THE NOSE OR TILT NACELLES UP', danger: true };
+  }
+  if (!state.onGround && state.nacelleAngle >= 70 && aglFt < 65 && sinking < -750 && aglFt > 4) {
+    return { text: 'SINK RATE — ADD POWER', danger: true };
+  }
+  if (!controls.gearDown && !state.onGround && aglFt < 280) {
+    return { text: 'GEAR UP — LOWER GEAR', danger: false };
+  }
+  if (runtime.id === 'hover' && runtime.step === 0 && !state.onGround) {
+    const padD = Math.hypot(state.pos.x - PAD01_X, state.pos.z - PAD01_Z);
+    if (padD > 27) return { text: 'DRIFTING — TILT INTO THE WIND', danger: false };
+  }
+  if (state.kias > 305) {
+    return { text: 'OVERSPEED — EASE OFF THE POWER', danger: false };
+  }
+  if (!state.onGround && state.nacelleAngle < 45 && state.kias < 125 && aglFt > 30) {
+    return { text: 'LOW AIRSPEED — TILT NACELLES UP', danger: false };
+  }
+  return null;
+}
+
+function updateHudSlow(): void {
+  if (appState === 'menu') return;
+  const mode = modeInfo();
+  $id('spdValue').textContent = String(Math.round(state.kias));
+  $id('spdSub').textContent = `GS ${Math.round(state.groundSpeed)} kt`;
+  $id('altValue').textContent = String(Math.round(state.mslFt));
+  $id('altSub').textContent = `AGL ${Math.max(0, Math.round(state.agl * 3.28084))} ft`;
+  $id('vsValue').textContent = `${state.verticalSpeedFpm > 0 ? '+' : ''}${Math.round(state.verticalSpeedFpm / 10) * 10}`;
+  $id('aoaValue').textContent = `${(state.aoa * 180 / Math.PI).toFixed(1)}°`;
+  $id('gValue').textContent = state.gLoad.toFixed(1);
+  const fm = $id('flightMode');
+  fm.textContent = mode.label;
+  fm.className = `flight-mode ${mode.cls}`;
+  const modeText = state.onGround ? 'WEIGHT ON WHEELS' : `${mode.label} · ${Math.round(state.agl * 3.28084)} FT AGL`;
+  $id('hudMission').textContent = currentDefById(currentMission).title;
+  $id('hudPhase').textContent = state.crashed ? 'AIRFRAME LOST' : modeText;
+  if (appState === 'crashed' && lastPhaseText !== 'crashed') { $id('hudPhase').textContent = 'FLIGHT TERMINATED'; }
+  lastPhaseText = appState;
+
+  $id('powerValue').textContent = `${Math.round(controls.throttle * 100)}%`;
+  $id('torqueValue').textContent = `${Math.round(state.torquePct)}%`;
+  $id('nacelleValue').textContent = `${Math.round(state.nacelleAngle)}°`;
+
+  // Preset buttons reflect the selected target.
+  updateModeButtons();
+
+  // Nacelle status
+  const ns = $id('nacelleStatus');
+  if (state.nacelleMoving) {
+    ns.textContent = controls.nacelleTarget >= 89 ? 'TILT UP' : controls.nacelleTarget <= 1 ? 'TILT FWD' : 'CONVERT';
+  } else {
+    ns.textContent = state.nacelleAngle >= 75 ? 'HOVER' : state.nacelleAngle <= 20 ? 'FORWARD' : 'CONVERSION';
+  }
+
+  // Gear button
+  const gb = $id('gearBtn');
+  gb.classList.toggle('gear-up', !(controls.gearDown));
+
+  // Steering tag
+  const ss = $id('steerState');
+  if (inputMode === 'tilt') {
+    const live = tilt.enabled && tilt.hasSignal;
+    ss.textContent = live ? 'LIVE' : 'WAIT';
+    ss.classList.toggle('off', !live);
+    steerStateVisible(live);
+  } else {
+    ss.textContent = 'MANUAL';
+    ss.classList.remove('off');
+    steerStateVisible(true);
+  }
+  $id('steerTitle').textContent = inputMode === 'tilt' ? 'TILT CONTROL' : 'TOUCH STICK';
+
+  // Objective
+  $id('objStep').textContent = runtime.stepLabel;
+  $id('objText').textContent = runtime.stepText;
+  $id('objTimer').textContent = fmtTime(state.flightTime);
+  $id('objBar').style.width = `${Math.round(runtime.progress * 100)}%`;
+
+  // Warnings
+  const w = warningForState();
+  if (w) {
+    if (w.text !== lastWarnText) {
+      warningEl.textContent = w.text;
+      warningEl.className = `warning${w.danger ? '' : ' caution'}`;
+      lastWarnText = w.text;
+    }
+    warningEl.classList.remove('hidden');
+    if (w.danger && elapsed - lastWarnBeep > 2.2 && state.flightTime > 1) {
+      audio.beep(); lastWarnBeep = elapsed;
+    }
+  } else {
+    warningEl.classList.add('hidden');
+    lastWarnText = '';
+  }
+  hudSlowUnlocked = true;
+  void hudSlowUnlocked;
+}
+
+function currentDefById(id: MissionId): MissionDef { return MISSIONS.find(m => m.id === id)!; }
+function steerStateVisible(_live: boolean): void { /* reserved */ }
+
+function updateHudFast(): void {
+  if (appState === 'menu') return;
+  // Tilt bubble
+  const dot = $id('tiltDot');
+  if (inputMode === 'tilt') {
+    const live = tilt.enabled && tilt.hasSignal;
+    const r = live ? appRoll : kbdRoll();
+    const p = live ? appPitch : kbdPitch();
+    dot.style.transform = `translate(${(r * 26).toFixed(1)}px, ${(-p * 26).toFixed(1)}px)`;
+    dot.classList.toggle('off', !live);
+  }
+  // Throttle slider & power fill
+  const pct = clamp(controls.throttle, 0, 1) * 100;
+  $id('throttleFill').style.height = `${pct}%`;
+  $id('throttleKnob').style.bottom = `${pct}%`;
+  // Nacelle bar
+  const np = clamp(state.nacelleAngle / 90, 0, 1) * 100;
+  $id('nacelleFill').style.width = `${np}%`;
+  $id('nacelleThumb').style.left = `${np}%`;
+}
+
+function drawCompass(): void {
+  const c = compassCanvas;
+  const wCss = c.clientWidth, hCss = c.clientHeight;
+  if (wCss < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const bw = Math.round(wCss * dpr), bh = Math.round(hCss * dpr);
+  if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
+  const ctx = c.getContext('2d')!;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, wCss, hCss);
+  const hdg = state.heading;
+  const ppd = wCss / 108;
+  const span = 52;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const start = Math.floor((hdg - span) / 5) * 5;
+  for (let d = start; d <= hdg + span; d += 5) {
+    const dn = ((d % 360) + 360) % 360;
+    const delta = d - hdg;
+    if (Math.abs(delta) > span) continue;
+    const x = wCss / 2 + delta * ppd;
+    const fade = 1 - Math.pow(Math.abs(delta) / span, 2.2) * 0.78;
+    const major = dn % 10 === 0;
+    ctx.globalAlpha = fade * (major ? 0.95 : 0.55);
+    ctx.strokeStyle = major ? '#dfeee6' : '#a6bcb0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, hCss - (major ? 18 : 14));
+    ctx.lineTo(x, hCss - (major ? 10 : 12));
+    ctx.stroke();
+    if (dn % 30 === 0) {
+      const labels: Record<number, string> = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
+      const isCard = labels[dn] !== undefined;
+      ctx.fillStyle = isCard ? '#ffb44a' : '#e9f1eb';
+      ctx.font = `${isCard ? '700 13px' : '500 10px'} "Barlow Condensed", sans-serif`;
+      ctx.globalAlpha = fade;
+      ctx.fillText(isCard ? labels[dn] : String(Math.round(dn / 10)).padStart(2, '0'), x, 14);
+    } else if (dn % 10 === 0) {
+      ctx.fillStyle = '#c4d4ca';
+      ctx.font = '400 8px "IBM Plex Mono", monospace';
+      ctx.globalAlpha = fade * 0.75;
+      ctx.fillText(String(Math.round(dn / 10)) + '', x, 24);
+    }
+  }
+  ctx.globalAlpha = 1;
+  // Center pointer and current heading box
+  ctx.fillStyle = '#ffb44a';
+  ctx.beginPath();
+  ctx.moveTo(wCss / 2, hCss - 3);
+  ctx.lineTo(wCss / 2 - 5.5, hCss - 11);
+  ctx.lineTo(wCss / 2 + 5.5, hCss - 11);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(6,11,13,0.8)';
+  ctx.fillRect(wCss / 2 - 19, hCss - 33, 38, 17);
+  ctx.strokeStyle = 'rgba(255,180,74,0.45)'; ctx.lineWidth = 1;
+  ctx.strokeRect(wCss / 2 - 18.5, hCss - 32.5, 37, 16);
+  ctx.fillStyle = '#ffcf7a';
+  ctx.font = '600 11px "IBM Plex Mono", monospace';
+  ctx.fillText(String(Math.round(hdg) % 360).padStart(3, '0'), wCss / 2, hCss - 23.5);
+}
+
+function drawFlightHud(): void {
+  const w = window.innerWidth, h = window.innerHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (hudCanvas.width !== Math.round(w * dpr) || hudCanvas.height !== Math.round(h * dpr)) {
+    hudCanvas.width = Math.round(w * dpr);
+    hudCanvas.height = Math.round(h * dpr);
+  }
+  const ctx = hudCtx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (appState === 'menu') return;
+
+  const cx = w / 2, cy = h * 0.455;
+  const scale = clamp(h / 720, 0.82, 1.12);
+  const hudCol = '134,247,193';
+  const amber = '255,180,74';
+  const ladderAlpha = camMode === 1 ? 0.88 : camMode === 0 ? 0.27 : 0.16;
+
+  // ---------------- Pitch ladder ----------------
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, h * 0.16, w, h * (camMode === 1 ? 0.58 : 0.44));
+  ctx.clip();
+  ctx.translate(cx, cy);
+  ctx.rotate(-state.roll);
+  const K = 4.4 * scale;
+  const pitchDeg = (state.pitch * 180) / Math.PI;
+  ctx.lineWidth = 1.4;
+  ctx.font = '500 9px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let d = -30; d <= 30; d += 5) {
+    const y = (pitchDeg - d) * K;
+    if (Math.abs(y) > h * 0.24) continue;
+    const major = d % 10 === 0;
+    const half = (d === 0 ? 190 : major ? 72 : 42) * scale;
+    ctx.strokeStyle = `rgba(${hudCol},${ladderAlpha * (d === 0 ? 1 : 0.8)})`;
+    ctx.fillStyle = `rgba(${hudCol},${ladderAlpha * 0.85})`;
+    ctx.setLineDash(d < 0 ? [7, 5] : []);
+    ctx.beginPath();
+    if (d === 0) {
+      ctx.moveTo(-half, y); ctx.lineTo(-38 * scale, y);
+      ctx.moveTo(38 * scale, y); ctx.lineTo(half, y);
+    } else {
+      ctx.moveTo(-half, y); ctx.lineTo(-14 * scale, y);
+      ctx.moveTo(14 * scale, y); ctx.lineTo(half, y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (major && d !== 0) {
+      const label = String(Math.abs(d));
+      ctx.fillText(label, -(half + 11 * scale), y);
+      ctx.fillText(label, half + 11 * scale, y);
+    }
+    if (d !== 0) {
+      // short end ticks pointing toward the horizon
+      const tick = d > 0 ? 6 * scale : -6 * scale;
+      ctx.beginPath();
+      ctx.moveTo(-half, y); ctx.lineTo(-half, y + tick);
+      ctx.moveTo(half, y); ctx.lineTo(half, y + tick);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // ---------------- Aircraft reference symbol ----------------
+  ctx.save();
+  ctx.strokeStyle = `rgba(${hudCol},${camMode === 1 ? 1 : 0.86})`;
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'miter';
+  const bw = 38 * scale;
+  ctx.beginPath();
+  ctx.moveTo(cx - bw, cy); ctx.lineTo(cx - 12, cy); ctx.lineTo(cx - 7, cy + 6);
+  ctx.moveTo(cx + bw, cy); ctx.lineTo(cx + 12, cy); ctx.lineTo(cx + 7, cy + 6);
+  ctx.stroke();
+  ctx.fillStyle = `rgba(${hudCol},0.95)`;
+  ctx.beginPath(); ctx.arc(cx, cy, 2.2, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  // ---------------- Flight path marker (velocity vector) ----------------
+  if (state.tas > 10 && !state.crashed) {
+    _v1.copy(state.vel).normalize().multiplyScalar(600).add(camera.position);
+    projectPoint(_v1, w, h, true, (sx, sy, onScreen) => {
+      if (!onScreen) return;
+      const dx = sx - cx, dy = sy - cy;
+      if (dx * dx + dy * dy > (Math.min(w, h) * 0.42) ** 2) return;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,207,122,0.92)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(sx, sy, 6.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(sx - 6.2, sy); ctx.lineTo(sx - 17, sy);
+      ctx.moveTo(sx + 6.2, sy); ctx.lineTo(sx + 17, sy);
+      ctx.moveTo(sx, sy - 6.2); ctx.lineTo(sx, sy - 13);
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  // ---------------- Target marker ----------------
+  if (runtime.targetPos && (appState === 'flying' || appState === 'complete') && runtime.targetKind) {
+    drawTargetMarker(ctx, w, h, cx, cy, runtime.targetPos, runtime.targetLabel, runtime.targetKind === 'pad');
+  }
+}
+
+const _proj = new THREE.Vector3(), _camSpace = new THREE.Vector3(), _camInv = new THREE.Quaternion();
+function projectPoint(worldPos: THREE.Vector3, w: number, h: number, _raw: boolean, cb: (sx: number, sy: number, onScreen: boolean) => void): void {
+  _camSpace.copy(worldPos).applyMatrix4(camera.matrixWorldInverse);
+  const inFront = _camSpace.z < -0.1;
+  _proj.copy(worldPos).project(camera);
+  let sx = (_proj.x * 0.5 + 0.5) * w;
+  let sy = (-_proj.y * 0.5 + 0.5) * h;
+  const onScreen = inFront && sx > 6 && sx < w - 6 && sy > 6 && sy < h - 6;
+  if (!inFront) {
+    // Direction-only hint for targets behind the camera.
+    const dx = _camSpace.x, dy = -_camSpace.y;
+    const len = Math.hypot(dx, dy) || 1;
+    sx = w / 2 + (dx / len) * w * 2;
+    sy = h / 2 + (dy / len) * h * 2;
+  }
+  cb(sx, sy, onScreen);
+}
+
+function drawTargetMarker(ctx: CanvasRenderingContext2D, w: number, h: number, cx: number, cy: number, target: THREE.Vector3, label: string, isPad: boolean): void {
+  const deckH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--deck-h')) || 168;
+  const L = 46, R = w - 46, T = 142, B = h - deckH - 86;
+  _camSpace.copy(target).applyMatrix4(camera.matrixWorldInverse);
+  _proj.copy(target).project(camera);
+  const inFront = _camSpace.z < -0.1;
+  let dx: number, dy: number;
+  if (inFront) {
+    dx = _camSpace.x; dy = -_camSpace.y;
+  } else {
+    dx = _camSpace.x; dy = -_camSpace.y;
+  }
+  const ndcX = (_proj.x * 0.5 + 0.5) * w;
+  const ndcY = (-_proj.y * 0.5 + 0.5) * h;
+  let mx: number, my: number, offscreen = false;
+  const margin = 30;
+  if (inFront && ndcX > L + margin && ndcX < R - margin && ndcY > T + margin && ndcY < B - margin) {
+    mx = ndcX; my = ndcY;
+  } else {
+    offscreen = true;
+    let vx = dx, vy = dy;
+    const len = Math.hypot(vx, vy);
+    if (len < 1e-5) { vx = 0; vy = -1; } else { vx /= len; vy /= len; }
+    // Start from the HUD optical center and find the nearest frame edge.
+    let t = Infinity;
+    if (vx > 1e-4) t = Math.min(t, (R - margin * 0.4 - cx) / vx);
+    if (vx < -1e-4) t = Math.min(t, (L + margin * 0.4 - cx) / vx);
+    if (vy > 1e-4) t = Math.min(t, (B - margin * 0.4 - cy) / vy);
+    if (vy < -1e-4) t = Math.min(t, (T + margin * 0.4 - cy) / vy);
+    if (!isFinite(t) || t <= 0) t = 40;
+    mx = cx + vx * t;
+    my = cy + vy * t;
+  }
+  const dist = state.pos.distanceTo(target);
+  const color = isPad ? '134,247,193' : '255,180,74';
+  const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.2);
+  ctx.save();
+  // Bracket
+  const s = 26;
+  ctx.strokeStyle = `rgba(${color},${offscreen ? 0.9 : 0.95})`;
+  ctx.lineWidth = 2;
+  const c = s + (offscreen ? 0 : (1 - pulse) * 6);
+  ctx.beginPath();
+  for (const [ox, oy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+    ctx.moveTo(mx + ox * c, my + oy * (c - 11));
+    ctx.lineTo(mx + ox * c, my + oy * c);
+    ctx.lineTo(mx + ox * (c - 11), my + oy * c);
+  }
+  ctx.stroke();
+  if (offscreen) {
+    // Arrowhead on the edge pointing toward the target
+    const ang = Math.atan2(my - cy, mx - cx);
+    ctx.translate(mx, my);
+    ctx.rotate(ang);
+    ctx.fillStyle = `rgba(${color},0.95)`;
+    ctx.beginPath();
+    ctx.moveTo(34, 0); ctx.lineTo(20, -8); ctx.lineTo(20, 8);
+    ctx.closePath(); ctx.fill();
+    ctx.rotate(-ang);
+    ctx.translate(-mx, -my);
+  } else {
+    // Center dot / diamond for pads
+    ctx.fillStyle = `rgba(${color},${0.55 + pulse * 0.4})`;
+    if (isPad) {
+      ctx.beginPath(); ctx.moveTo(mx, my - 6); ctx.lineTo(mx + 6, my); ctx.lineTo(mx, my + 6); ctx.lineTo(mx - 6, my); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.arc(mx, my, 3.4, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // Labels
+  const distText = dist < 1000 ? `${Math.round(dist)} m` : `${(dist / 1000).toFixed(2)} km`;
+  ctx.font = '600 10px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const labelY = clamp(my - 44, T - 8, B + 20);
+  const subY = clamp(my + 44, T + 12, B + 16);
+  const tw = ctx.measureText(label).width + 12;
+  ctx.fillStyle = 'rgba(6,11,13,0.72)';
+  ctx.fillRect(mx - tw / 2, labelY - 9, tw, 17);
+  ctx.fillStyle = `rgba(${color},0.98)`;
+  ctx.fillText(label, mx, labelY);
+  ctx.font = '500 9px "IBM Plex Mono", monospace';
+  const sw = ctx.measureText(distText).width + 10;
+  ctx.fillStyle = 'rgba(6,11,13,0.62)';
+  ctx.fillRect(mx - sw / 2, subY - 8, sw, 15);
+  ctx.fillStyle = 'rgba(235,243,236,0.92)';
+  ctx.fillText(distText, mx, subY);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Camera
+// ---------------------------------------------------------------------------
+const menuCamPos = new THREE.Vector3();
+const menuCamTarget = new THREE.Vector3();
+
+function updateMenuCamera(dt: number): void {
+  const aspect = camera.aspect;
+  const R = clamp(25 + (1 / aspect - 1) * 13, 22, 40);
+  const ang = 0.55 + elapsed * 0.085;
+  const targetX = showcasePos.x, targetY = showcasePos.y + 1.3, targetZ = showcasePos.z - 0.8;
+  menuCamTarget.set(targetX, targetY, targetZ);
+  menuCamPos.set(targetX + Math.sin(ang) * R, showcasePos.y + 4.8 + Math.sin(elapsed * 0.19) * 0.7, targetZ + Math.cos(ang) * R);
+  if (camSnap) { camPos.copy(menuCamPos); camTarget.copy(menuCamTarget); camSnap = false; }
+  else {
+    const k = 1 - Math.exp(-dt * 3.5);
+    camPos.lerp(menuCamPos, k); camTarget.lerp(menuCamTarget, k);
+  }
+  camera.up.set(0, 1, 0);
+  camera.position.copy(camPos);
+  camera.lookAt(camTarget);
+  camera.fov = aspect < 0.75 ? 40 : 44;
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+}
+
+function updateCamera(dt: number): void {
+  if (appState === 'menu') { updateMenuCamera(dt); return; }
+  const aspect = camera.aspect;
+  const q = state.quat;
+  if (camMode === 1) {
+    _v1.set(0, 0.62, -5.72).applyQuaternion(q).add(state.pos);
+    camera.position.copy(_v1);
+    camera.quaternion.copy(q);
+    const V = state.tas;
+    const shake = 0.0012 + 0.0022 * clamp(V / 140, 0, 1) + (state.stall > 0.3 ? 0.004 : 0);
+    _e1.set(Math.sin(elapsed * 41) * shake - 0.015, Math.sin(elapsed * 33 + 0.8) * shake, Math.sin(elapsed * 27) * shake * 0.6);
+    _q1.setFromEuler(_e1);
+    camera.quaternion.multiply(_q1);
+    camera.fov = aspect < 0.78 ? 82 : 72;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    camSnap = true; // returning to chase should snap back cleanly on next switch
+    return;
+  }
+  const pf = clamp(0.95 / aspect, 1, 2.15);
+  const portrait = aspect < 0.78;
+  // Pull the camera back and slightly up when the proprotors swing forward,
+  // otherwise the two vertical rotor discs fill the screen from behind.
+  const nacFwd = clamp(1 - state.nacelleAngle / 68, 0, 1);
+  let offX: number, offY: number, offZ: number, lookX: number, lookY: number, lookZ: number, fovBase: number, smooth: number, upBlend: number;
+  if (camMode === 0) {
+    offX = 0.9 * nacFwd;
+    offY = 2.9 + 0.75 * pf + 1.2 * nacFwd;
+    offZ = 17.2 * (0.82 + 0.52 * pf) * (1 + 0.4 * nacFwd);
+    lookX = 0; lookY = 0.9; lookZ = -3.0 - 2.2 * nacFwd;
+    fovBase = portrait ? 70 : 57;
+    smooth = 6.0; upBlend = 0.32;
+  } else {
+    offX = 4.2 + 2.2 * nacFwd;
+    offY = 6.8 + 1.4 * pf + 1.3 * nacFwd;
+    offZ = 29.0 * (0.82 + 0.56 * pf) * (1 + 0.24 * nacFwd);
+    lookX = 0; lookY = 0.4; lookZ = -1.0 - 1.5 * nacFwd;
+    fovBase = portrait ? 60 : 51;
+    smooth = 3.6; upBlend = 0.18;
+  }
+  _v1.set(offX, offY, offZ).applyQuaternion(q).add(state.pos);
+  _v2.set(lookX, lookY, lookZ).applyQuaternion(q).add(state.pos);
+  const acUp = _tmpUp.set(0, 1, 0).applyQuaternion(q);
+  const desiredUp = _tmpUp2.set(0, 1, 0).lerp(acUp, upBlend).normalize();
+  if (camSnap) {
+    camPos.copy(_v1); camTarget.copy(_v2); camUp.copy(desiredUp);
+    camSnap = false;
+  } else {
+    const k = 1 - Math.exp(-dt * smooth);
+    camPos.lerp(_v1, k);
+    camTarget.lerp(_v2, 1 - Math.exp(-dt * (smooth + 1.5)));
+    camUp.lerp(desiredUp, 1 - Math.exp(-dt * 4.5)).normalize();
+  }
+  camera.position.copy(camPos);
+  const V = state.tas;
+  const shake = 0.008 + 0.03 * clamp(V / 140, 0, 1) + state.stall * 0.045;
+  camera.position.x += Math.sin(elapsed * 31.0) * shake * 0.55;
+  camera.position.y += Math.sin(elapsed * 27.3 + 1.2) * shake * 0.65;
+  camera.up.copy(camUp);
+  camera.lookAt(camTarget);
+  camera.fov += (fovBase - camera.fov) * (1 - Math.exp(-dt * 4.5));
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+}
+const _tmpUp = new THREE.Vector3(), _tmpUp2 = new THREE.Vector3();
+
+// ---------------------------------------------------------------------------
+// Result modal
+// ---------------------------------------------------------------------------
+function gradeFromScore(score: number): string {
+  if (score >= 93) return 'S';
+  if (score >= 82) return 'A';
+  if (score >= 70) return 'B';
+  return 'C';
+}
+
+function crashTip(reason: string): string {
+  if (/sink rate/i.test(reason)) return 'Next time, add power to slow the sink below 700 ft/min before touchdown.';
+  if (/sea/i.test(reason)) return 'Keep the aircraft over land. Watch the horizon and the altimeter.';
+  if (/gear/i.test(reason)) return 'Tap GEAR to lower the wheels before final approach. Hover first, then set down.';
+  if (/terrain/i.test(reason)) return 'Land on flat ground or Pad 01. Climb before flying toward the hills.';
+  if (/wingtip/i.test(reason)) return 'Level the wings with small tilt inputs before touchdown.';
+  if (/fuselage/i.test(reason)) return 'Keep the nose level in the flare. Use small pitch inputs.';
+  return 'Make small inputs. Tap ZERO TILT to re-center, and use the touch stick if needed.';
+}
+
+function fillResult(failed: boolean): void {
+  const kicker = $id('resultKicker');
+  const title = $id('resultTitle');
+  const desc = $id('resultDesc');
+  const gradeEl = $id('resultGrade') as HTMLElement;
+  const timeEl = $id('resultTime');
+  const topEl = $id('resultMetaTop');
+  const subEl = $id('resultMetaSub');
+  const statsEl = $id('resultStats');
+  const def = currentDefById(currentMission);
+  const time = state.flightTime;
+  const avgOffset = runtime.holdOffsetCount > 0 ? runtime.holdOffsetSum / runtime.holdOffsetCount : 0;
+  const stat = (label: string, value: string) => `<div class="rstat"><small>${label}</small><b>${value}</b></div>`;
+  let rows: [string, string][] = [];
+  gradeEl.classList.toggle('bad', failed);
+  topEl.textContent = 'FLIGHT TIME';
+  timeEl.textContent = fmtTime(time);
+
+  if (failed) {
+    kicker.textContent = 'FLIGHT TERMINATED';
+    title.textContent = 'AIRFRAME LOST';
+    desc.textContent = `${state.crashReason}. ${crashTip(state.crashReason)}`;
+    gradeEl.textContent = 'X';
+    gradeEl.classList.add('bad');
+    subEl.textContent = `${def.title} · ATTEMPT ENDED`;
+    rows = [
+      ['TOP SPEED', `${Math.round(runtime.maxKias)} KIAS`],
+      ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
+      ['MISSION', def.title],
+      ['DISTANCE', runtime.gatesCleared > 0 ? `${runtime.gatesCleared} / ${runtime.gates.length} GATES` : `${(state.distance / 1000).toFixed(1)} km FLOWN`],
+    ];
+  } else {
+    let score = 70;
+    let subtitle = '';
+    if (currentMission === 'checkride') {
+      const sink = runtime.landSink;
+      score = 68 + clamp(20 - Math.max(0, sink - 60) * 0.035, 0, 20) + clamp(12 - Math.max(0, time - 150) * 0.07, 0, 12);
+      kicker.textContent = 'MISSION COMPLETE';
+      title.textContent = 'CHECKRIDE PASSED';
+      desc.textContent = 'You lifted off vertically, converted to forward flight, cleared Gate Alpha, and brought the Osprey home to Pad 01.';
+      subtitle = `CHECKRIDE · 4 STEPS · LANDING ${Math.round(sink)} FT/MIN`;
+      rows = [
+        ['TOUCHDOWN SINK', `${Math.round(sink)} ft/min`],
+        ['TOUCHDOWN SPEED', `${Math.round(runtime.landSpeed)} kt`],
+        ['TOP SPEED', `${Math.round(runtime.maxKias)} KIAS`],
+        ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
+      ];
+    } else if (currentMission === 'hover') {
+      const sink = runtime.landSink;
+      score = 66 + clamp(22 - avgOffset * 0.45, 0, 22) + clamp(12 - Math.max(0, sink - 40) * 0.04, 0, 12);
+      kicker.textContent = 'MISSION COMPLETE';
+      title.textContent = 'HOVER QUALIFIED';
+      desc.textContent = 'Fifteen seconds of stable hover, then a controlled vertical landing. The proprotors did the work.';
+      subtitle = `HOVER TRIAL · AVG OFFSET ${avgOffset.toFixed(1)} M · LANDING ${Math.round(sink)} FT/MIN`;
+      rows = [
+        ['AVG HOLD OFFSET', `${avgOffset.toFixed(1)} m`],
+        ['TOUCHDOWN SINK', `${Math.round(sink)} ft/min`],
+        ['TOUCHDOWN SPEED', `${Math.round(runtime.landSpeed)} kt`],
+        ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
+      ];
+    } else {
+      score = 68 + clamp((95 - time) * 0.9, 0, 28);
+      kicker.textContent = 'MISSION COMPLETE';
+      title.textContent = 'COAST RUN CLEAR';
+      desc.textContent = 'Three gates along the coast, flown in forward flight. Clean work with the nacelles forward.';
+      subtitle = `COAST RUN · ${runtime.gates.length} GATES CLEARED · ${Math.round(runtime.maxKias)} KIAS TOP SPEED`;
+      rows = [
+        ['GATES CLEARED', `${runtime.gates.length} / ${runtime.gates.length}`],
+        ['TOP SPEED', `${Math.round(runtime.maxKias)} KIAS`],
+        ['DISTANCE', `${(state.distance / 1000).toFixed(2)} km`],
+        ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
+      ];
+    }
+    const g = gradeFromScore(score);
+    gradeEl.textContent = g;
+    gradeEl.classList.remove('bad');
+    subEl.textContent = subtitle;
+  }
+  statsEl.innerHTML = rows.map(([a, b]) => stat(a, b)).join('');
+}
+
+// ---------------------------------------------------------------------------
+// Tilt hint / signal watch
+// ---------------------------------------------------------------------------
+const TILT_HINT_HTML = `<b>NO TILT DATA YET</b><span>Hold the phone upright. If motion access was blocked, allow motion for this page. You can also switch to the on-screen touch stick.</span><div class="hint-actions"><button type="button" id="hintTouch">USE TOUCH STICK</button><button type="button" id="hintRetry" class="ghost">RETRY MOTION</button><button type="button" id="hintDismiss" class="ghost">DISMISS</button></div>`;
+function showTiltHint(): void {
+  if (tiltHint.dataset.built !== '1') {
+    tiltHint.innerHTML = TILT_HINT_HTML;
+    tiltHint.dataset.built = '1';
+    $id('hintTouch').addEventListener('click', async () => {
+      await setInputMode('touch', false);
+      hideTiltHint();
+      showToast('TOUCH STICK ACTIVE — USE THE JOYSTICK TO STEER', 2600);
+    });
+    $id('hintRetry').addEventListener('click', async () => {
+      tilt.disable();
+      const ok = await tilt.enable();
+      if (ok) {
+        noSignalSince = performance.now();
+        tiltHintDismissed = false;
+        hideTiltHint();
+        showToast('MOTION REQUESTED — HOLD PHONE UPRIGHT', 2200);
+      } else {
+        showToast('MOTION ACCESS BLOCKED — TRY THE TOUCH STICK', 2600);
+      }
+    });
+    $id('hintDismiss').addEventListener('click', () => {
+      tiltHintDismissed = true;
+      hideTiltHint();
+    });
+  }
+  tiltHint.classList.remove('hidden');
+}
+function hideTiltHint(): void { tiltHint.classList.add('hidden'); }
+
+function updateTiltHint(now: number): void {
+  if (appState !== 'flying' || inputMode !== 'tilt') {
+    if (!tiltHint.classList.contains('hidden')) hideTiltHint();
+    return;
+  }
+  const live = tilt.enabled && tilt.hasSignal;
+  if (live) {
+    if (!tiltHint.classList.contains('hidden')) hideTiltHint();
+    if (!tiltLiveAnnounced) {
+      tiltLiveAnnounced = true;
+      showToast('TILT CONTROL LIVE · TAP ZERO TILT TO RECENTER', 2400);
+    }
+    return;
+  }
+  if (noSignalSince <= 0) noSignalSince = now;
+  if (!tiltHintDismissed && now - noSignalSince > 3200 && tiltHint.classList.contains('hidden')) {
+    showTiltHint();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Joystick + sliders
+// ---------------------------------------------------------------------------
+const joystickEl = $id('joystick');
+const joyKnobEl = $id('joyKnob');
+const throttleEl = $id('throttle');
+let joyPointer: number | null = null;
+let throttlePointer: number | null = null;
+let joyMax = 34;
+
+function resetJoystickVisual(): void {
+  joyKnobEl.style.transform = 'translate(0px, 0px)';
+}
+function updateJoystickFromPointer(e: PointerEvent): void {
+  const r = joystickEl.getBoundingClientRect();
+  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  joyMax = Math.max(20, r.width / 2 - 26);
+  let dx = e.clientX - cx, dy = e.clientY - cy;
+  const len = Math.hypot(dx, dy);
+  if (len > joyMax) { dx = (dx / len) * joyMax; dy = (dy / len) * joyMax; }
+  touchRoll = dx / joyMax;
+  touchPitch = -dy / joyMax;
+  joyKnobEl.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+}
+function bindJoystick(): void {
+  joystickEl.addEventListener('pointerdown', (e) => {
+    if (inputMode !== 'touch' || appState !== 'flying') return;
+    e.preventDefault();
+    joyPointer = e.pointerId;
+    joystickEl.setPointerCapture(e.pointerId);
+    updateJoystickFromPointer(e);
+  });
+  joystickEl.addEventListener('pointermove', (e) => {
+    if (joyPointer !== e.pointerId) return;
+    e.preventDefault();
+    updateJoystickFromPointer(e);
+  });
+  const end = (e: PointerEvent) => {
+    if (joyPointer !== e.pointerId) return;
+    joyPointer = null;
+    touchRoll = 0; touchPitch = 0;
+    resetJoystickVisual();
+  };
+  joystickEl.addEventListener('pointerup', end);
+  joystickEl.addEventListener('pointercancel', end);
+  joystickEl.addEventListener('lostpointercapture', end);
+}
+
+function setThrottleFromPointer(e: PointerEvent): void {
+  const r = throttleEl.getBoundingClientRect();
+  const f = 1 - clamp((e.clientY - r.top) / Math.max(1, r.height), 0, 1);
+  controls.throttle = f;
+}
+function bindThrottle(): void {
+  throttleEl.addEventListener('pointerdown', (e) => {
+    if (appState !== 'flying') return;
+    e.preventDefault();
+    throttlePointer = e.pointerId;
+    throttleEl.setPointerCapture(e.pointerId);
+    setThrottleFromPointer(e);
+  });
+  throttleEl.addEventListener('pointermove', (e) => {
+    if (throttlePointer !== e.pointerId) return;
+    e.preventDefault();
+    setThrottleFromPointer(e);
+  });
+  const end = (e: PointerEvent) => { if (throttlePointer === e.pointerId) throttlePointer = null; };
+  throttleEl.addEventListener('pointerup', end);
+  throttleEl.addEventListener('pointercancel', end);
+  throttleEl.addEventListener('lostpointercapture', end);
+}
+
+// ---------------------------------------------------------------------------
+// UI bindings
+// ---------------------------------------------------------------------------
+function bindRudderButton(btn: HTMLElement, side: 'left' | 'right'): void {
+  const set = yawButtons[side];
+  btn.addEventListener('pointerdown', (e) => {
+    if (appState !== 'flying') return;
+    e.preventDefault();
+    btn.setPointerCapture(e.pointerId);
+    set.add(e.pointerId);
+    btn.classList.add('held');
+  });
+  const end = (e: PointerEvent) => {
+    if (set.delete(e.pointerId)) btn.classList.toggle('held', set.size > 0);
+  };
+  btn.addEventListener('pointerup', end);
+  btn.addEventListener('pointercancel', end);
+  btn.addEventListener('lostpointercapture', end);
+}
+
+function bindUI(): void {
+  renderMissions();
+  updateLaunchLabel();
+  updateInputModeUI();
+  bindJoystick();
+  bindThrottle();
+
+  // Preflight steering toggle (does not request permission until launch).
+  steerSelect.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-mode]');
+    if (!btn || appState !== 'menu') return;
+    audio.init(); audio.click();
+    void setInputMode(btn.dataset.mode as InputMode, false);
+  });
+
+  launchBtn.addEventListener('click', async () => {
+    if (launching || appState !== 'menu') return;
+    launching = true;
+    launchBtn.disabled = true;
+    const oldLabel = launchLabel.textContent;
+    launchLabel.textContent = 'STARTING…';
+    audio.init(); audio.click();
+    let fallback = false;
+    if (inputMode === 'tilt') {
+      const ok = await tilt.enable();
+      if (!ok) { fallback = true; inputMode = 'touch'; tilt.disable(); updateInputModeUI(); }
+    }
+    launching = false;
+    launchBtn.disabled = false;
+    launchLabel.textContent = oldLabel;
+    camSnap = true;
+    startMission(selectedMission);
+    if (fallback) showToast('MOTION ACCESS UNAVAILABLE — TOUCH STICK ACTIVE', 3200);
+    else if (inputMode === 'tilt') showToast('HOLD PHONE NATURALLY AND TILT TO STEER', 2400);
+  });
+
+  // In-flight buttons
+  $id('pauseBtn').addEventListener('click', () => openPause());
+  $id('soundBtn').addEventListener('click', () => {
+    audio.init();
+    audio.setMuted(!audio.muted);
+    $id('soundBtn').textContent = audio.muted ? 'MUTE' : 'SND';
+    audio.click();
+  });
+  $id('gearBtn').addEventListener('click', () => {
+    if (appState !== 'flying') return;
+    controls.gearDown = !controls.gearDown;
+    audio.click();
+    showToast(controls.gearDown ? 'LANDING GEAR DOWN' : 'LANDING GEAR UP', 1300);
+    updateHudSlow();
+  });
+  $id('camBtn').addEventListener('click', () => cycleCamera());
+  $id('zeroBtn').addEventListener('click', () => {
+    tilt.zero();
+    noSignalSince = performance.now();
+    audio.click();
+    showToast('TILT RE-CENTERED — HOLD NATURALLY', 1600);
+    updateHudFast();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (appState !== 'flying') return;
+      const val = Number(btn.dataset.nacelle);
+      controls.nacelleTarget = val;
+      updateModeButtons();
+      audio.click();
+      const names: Record<number, string> = { 0: 'FWD 0° — FORWARD FLIGHT', 45: 'CONV 45° — CONVERSION', 90: 'VTOL 90° — HOVER' };
+      showToast(names[val] ?? `${val}°`, 1500);
+    });
+  });
+
+  bindRudderButton($id('yawLeft'), 'left');
+  bindRudderButton($id('yawRight'), 'right');
+
+  $id('powerPlus').addEventListener('click', () => {
+    if (appState !== 'flying') return;
+    controls.throttle = clamp(controls.throttle + 0.02, 0, 1);
+    audio.click();
+  });
+  $id('powerMinus').addEventListener('click', () => {
+    if (appState !== 'flying') return;
+    controls.throttle = clamp(controls.throttle - 0.02, 0, 1);
+    audio.click();
+  });
+
+  // Pause modal
+  $id('resumeBtn').addEventListener('click', () => resumeFlight());
+  $id('restartBtn').addEventListener('click', () => { audio.click(); startMission(currentMission); });
+  $id('abortBtn').addEventListener('click', () => { audio.click(); returnToMenu(); });
+  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSteer button').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      audio.init(); audio.click();
+      const ok = await setInputMode(btn.dataset.mode as InputMode, true);
+      if (!ok) pendingResumeToast = 'MOTION ACCESS UNAVAILABLE — TOUCH STICK ACTIVE';
+      updateInputModeUI();
+    });
+  });
+  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSens button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const s = btn.dataset.sens as TiltSensitivity;
+      tilt.sensitivity = s;
+      tilt.zero();
+      pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSens button').forEach(b => b.classList.toggle('active', b === btn));
+      audio.click();
+    });
+  });
+
+  // Result modal
+  $id('resultRetry').addEventListener('click', () => { audio.click(); startMission(currentMission); });
+  $id('resultMissions').addEventListener('click', () => { audio.click(); returnToMenu(); });
+
+  // Click-away on pause overlay? Keep explicit buttons.
+}
+
+function cycleCamera(): void {
+  if (appState !== 'flying') return;
+  camMode = (camMode + 1) % 3;
+  camLabel.textContent = camMode === 0 ? 'CHASE' : camMode === 1 ? 'COCKPIT' : 'WIDE';
+  camSnap = true;
+  audio.click();
+  showToast(camMode === 0 ? 'CAMERA — CHASE' : camMode === 1 ? 'CAMERA — COCKPIT' : 'CAMERA — WIDE', 1400);
+}
+
+function openPause(): void {
+  if (appState !== 'flying') return;
+  appState = 'paused';
+  keys.clear();
+  yawButtons.left.clear(); yawButtons.right.clear();
+  $id('yawLeft').classList.remove('held'); $id('yawRight').classList.remove('held');
+  audio.setActive(false);
+  audio.click();
+  updateInputModeUI();
+  pauseOverlay.classList.remove('hidden');
+  hideTiltHint();
+}
+function resumeFlight(): void {
+  if (appState !== 'paused') return;
+  pauseOverlay.classList.add('hidden');
+  appState = 'flying';
+  lastFrame = performance.now();
+  accumulator = 0;
+  noSignalSince = performance.now();
+  tiltHintDismissed = false;
+  tiltLiveAnnounced = inputMode === 'tilt' ? (tilt.enabled && tilt.hasSignal) : false;
+  audio.setActive(true);
+  audio.click();
+  if (pendingResumeToast) { showToast(pendingResumeToast, 2800); pendingResumeToast = ''; }
+}
+
+function bindKeyboard(): void {
+  window.addEventListener('keydown', (e) => {
+    const code = e.code;
+    const gameKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'KeyZ', 'KeyX', 'KeyG', 'KeyC', 'KeyP', 'KeyT', 'KeyM', 'Enter'];
+    if (gameKeys.includes(code)) e.preventDefault();
+    if (appState === 'menu') {
+      if ((code === 'Enter' || code === 'Space') && !launching) { launchBtn.click(); }
+      return;
+    }
+    if (code === 'Escape' || code === 'KeyP') {
+      if (appState === 'flying') openPause();
+      else if (appState === 'paused') resumeFlight();
+      return;
+    }
+    if (appState === 'paused' && code === 'Enter') { resumeFlight(); return; }
+    if (code === 'KeyM') { $id('soundBtn').click(); return; }
+    if (appState !== 'flying') return;
+    keys.add(code);
+    if (e.repeat) return;
+    if (code === 'KeyG') $id('gearBtn').click();
+    if (code === 'KeyC') cycleCamera();
+    if (code === 'KeyT') $id('zeroBtn').click();
+    if (code === 'Digit1') { controls.nacelleTarget = 0; updateModeButtons(); audio.click(); showToast('FWD 0° — FORWARD FLIGHT', 1400); }
+    if (code === 'Digit2') { controls.nacelleTarget = 45; updateModeButtons(); audio.click(); showToast('CONV 45° — CONVERSION', 1400); }
+    if (code === 'Digit3') { controls.nacelleTarget = 90; updateModeButtons(); audio.click(); showToast('VTOL 90° — HOVER', 1400); }
+    if (code === 'KeyZ') { controls.nacelleTarget = 90; updateModeButtons(); }
+    if (code === 'KeyX') { controls.nacelleTarget = 0; updateModeButtons(); }
+  });
+  window.addEventListener('keyup', (e) => { keys.delete(e.code); });
+  window.addEventListener('blur', () => {
+    keys.clear();
+    yawButtons.left.clear(); yawButtons.right.clear();
+    if (joyPointer !== null) { joyPointer = null; touchRoll = 0; touchPitch = 0; resetJoystickVisual(); }
+    if (throttlePointer !== null) throttlePointer = null;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Layout / resize
+// ---------------------------------------------------------------------------
+function resize(): void {
+  const w = Math.max(280, window.innerWidth);
+  const h = Math.max(280, window.innerHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  hudCanvas.width = Math.round(w * dpr);
+  hudCanvas.height = Math.round(h * dpr);
+  updateMenuFoot();
+  void rotateNote;
+}
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+function frame(now: number): void {
+  requestAnimationFrame(frame);
+  const rawDt = Math.min(0.05, Math.max(0.0005, (now - lastFrame) / 1000));
+  lastFrame = now;
+  elapsed += rawDt;
+
+  if (appState === 'menu') {
+    osprey.group.position.copy(showcasePos);
+    osprey.group.quaternion.copy(showcaseQuat);
+    osprey.update(rawDt, {
+      nacelleAngle: 90, gearPos: 1, gearDown: true, spin: 0, rotorPower: 0.72,
+      cockpit: false, rollInput: 0, pitchInput: 0, yawInput: 0, elapsed, airborne: false,
+    });
+    updateMenuCamera(rawDt);
+    world.update(rawDt, elapsed, camera, showcasePos);
+    padBeacon.visible = false;
+    renderer.render(scene, camera);
+    return;
+  }
+
+  if (appState === 'paused') {
+    renderer.render(scene, camera);
+    return;
+  }
+
+  // flying, complete, crashed
+  updateSteering(rawDt);
+  if (appState === 'flying') {
+    accumulator += rawDt;
+    let steps = 0;
+    while (accumulator >= FIXED_DT && steps < 5 && appState === 'flying') {
+      simulateStep(FIXED_DT);
+      accumulator -= FIXED_DT;
+      steps++;
+    }
+    if (steps >= 5) accumulator = 0;
+  }
+
+  osprey.group.position.copy(state.pos);
+  osprey.group.quaternion.copy(state.quat);
+  osprey.update(rawDt, poseFromState());
+  updateCamera(rawDt);
+  world.update(rawDt, elapsed, camera, state.pos);
+  updateGatePulse(elapsed);
+  renderer.render(scene, camera);
+
+  hudSlowTimer += rawDt;
+  if (hudSlowTimer >= 0.055) { hudSlowTimer = 0; updateHudSlow(); }
+  updateHudFast();
+  drawCompass();
+  drawFlightHud();
+  updateTiltHint(now);
+  audio.update(state.engine, state.tas, state.nacelleAngle > 55, appState === 'flying');
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => { window.setTimeout(resize, 120); window.setTimeout(resize, 450); });
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', resize);
+}
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => resize()).observe($id('app'));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    lastFrame = performance.now();
+    accumulator = 0;
+  } else if (appState === 'flying') {
+    // Auto-pause when the phone is locked or the app is hidden.
+    openPause();
+  }
+});
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('dblclick', (e) => e.preventDefault());
+document.addEventListener('touchmove', (e) => {
+  const t = e.target as HTMLElement | null;
+  if (t && (t.closest('.menu') || t.closest('.modal') || t.closest('.deck') === null)) return;
+  if (t && (t.closest('.deck') || t.closest('#hud'))) e.preventDefault();
+}, { passive: false });
+
+tilt.onSignalChange = (ok) => {
+  if (ok && appState === 'flying' && inputMode === 'tilt') {
+    noSignalSince = performance.now();
+    if (!tiltHint.classList.contains('hidden')) hideTiltHint();
+  }
+};
+
+bindUI();
+bindKeyboard();
+resize();
+updateInputModeUI();
+updateHudSlow();
+requestAnimationFrame((t) => { lastFrame = t; frame(t); });
+
+// Debug handle for the development preview and automated checks.
+(window as unknown as { __osprey?: Record<string, unknown> }).__osprey = {
+  get state() { return state; },
+  get controls() { return controls; },
+  get appState() { return appState; },
+  get runtime() { return runtime; },
+  get inputMode() { return inputMode; },
+  get camMode() { return camMode; },
+  tilt, audio,
+  startMission, returnToMenu, openPause, resumeFlight,
+  setThrottle: (v: number) => { controls.throttle = clamp(v, 0, 1); },
+  setNacelle: (v: number) => { controls.nacelleTarget = clamp(v, 0, 90); updateModeButtons(); },
+  teleport: (x: number, y: number, z: number, headingDeg: number, speed: number, nacelle = 0) => {
+    state.pos.set(x, y, z);
+    state.quat.setFromEuler(new THREE.Euler(0, -rad(headingDeg), 0, 'YXZ'));
+    state.vel.set(Math.sin(rad(headingDeg)), 0, -Math.cos(rad(headingDeg))).multiplyScalar(speed);
+    state.vel.applyQuaternion(new THREE.Quaternion());
+    state.omega.set(0, 0, 0);
+    state.nacelleAngle = nacelle; state.nacelleTarget = nacelle;
+    state.onGround = false; state.crashed = false;
+    camSnap = true;
+  },
+  constants: { MASS, G, WING_AREA, RHO0, GEAR_HEIGHT },
+};
+void lastHudUpdate;

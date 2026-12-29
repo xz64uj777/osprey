@@ -1,9 +1,0 @@
-          "optional": true
-        },
-        "terser": {
-          "optional": true
-        }
-      }
-    }
-  }
-}
