@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#070c0e" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>V-22 Osprey — Tiltrotor Simulator</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene"></canvas>
+      <canvas id="hudCanvas"></canvas>
+      <div class="vignette"></div>
+
+      <!-- ============ PREFLIGHT MENU ============ -->
+      <section id="menu" class="menu">
+        <div class="menu-inner">
+          <div class="menu-main">
+            <header class="brand-row">
+              <div class="brand-left"><span class="brand-sq">V22</span><span>TILTROTOR FLIGHT SIM</span></div>
+              <div class="brand-right">MOBILE BUILD · <span>FOLD-READY</span></div>
+            </header>
+            <div class="hero">
+              <div class="eyebrow"><i></i> BELL BOEING · AIRFRAME 166482</div>
+              <h1><span class="h1-small">V-22</span><span class="h1-big">OSPREY</span></h1>
+              <p class="hero-sub">Vertical lift. Forward speed.<br />One aircraft.</p>
+            </div>
+            <div class="spec-strip">
+              <div><small>ROTOR SPAN</small><b>25.7 <em>m</em></b></div>
+              <div><small>MAX SPEED</small><b>275 <em>kt</em></b></div>
+              <div><small>CEILING</small><b>25,000 <em>ft</em></b></div>
+              <div><small>NACELLE TILT</small><b>0–90 <em>deg</em></b></div>
+            </div>
+          </div>
+
+          <div class="menu-panel">
+            <div class="section-label"><span>SELECT FLIGHT</span><span class="label-right">01 — 04</span></div>
+            <div class="mission-grid" id="missionGrid"></div>
+
+            <div class="steer-block">
+              <div class="steer-head">
+                <div class="section-label"><span>STEERING</span></div>
+                <div class="steer-note" id="steerNote">Tilt your phone like the yoke</div>
+              </div>
+              <div class="segmented" id="steerSelect">
+                <button type="button" data-mode="tilt" class="active"><b>TILT</b><small>DEVICE MOTION</small></button>
+                <button type="button" data-mode="touch"><b>STICK</b><small>ON-SCREEN</small></button>
+              </div>
+            </div>
+
+            <button id="launchBtn" class="launch-btn" type="button">
+              <span class="launch-index">START</span>
+              <span class="launch-label" id="launchLabel">LAUNCH CHECKRIDE</span>
+              <span class="launch-arrow">→</span>
+            </button>
+            <div class="launch-hint" id="launchHint">Allow motion access if asked. Hold the phone naturally and tilt to steer. Tap ZERO TILT anytime to re-center.</div>
+          </div>
+          <div class="menu-foot">PROCEDURAL FLIGHT MODEL · NOT FOR REAL-WORLD FLIGHT TRAINING</div>
+        </div>
+      </section>
+
+      <!-- ============ IN-FLIGHT HUD ============ -->
+      <section id="hud" class="hud hidden">
+        <header class="topbar">
+          <div class="top-left">
+            <div class="logo-mark">V22</div>
+            <div class="top-titles">
+              <div class="top-mission" id="hudMission">CHECKRIDE</div>
+              <div class="top-sub" id="hudPhase">PAD 01 · READY</div>
+            </div>
+          </div>
+          <div class="top-actions">
+            <button id="soundBtn" class="icon-btn" type="button" aria-label="Toggle sound">SND</button>
+            <button id="gearBtn" class="icon-btn gear-on" type="button" aria-label="Toggle landing gear"><i></i>GEAR</button>
+            <button id="camBtn" class="icon-btn" type="button" aria-label="Change camera">CAM <span id="camLabel">CHASE</span></button>
+            <button id="pauseBtn" class="icon-btn pause-btn" type="button" aria-label="Pause">II</button>
+          </div>
+        </header>
+
+        <div class="data-row">
+          <div class="datum spd">
+            <div class="datum-label">AIRSPEED</div>
+            <div class="datum-value"><span id="spdValue">0</span><small>KIAS</small></div>
+            <div class="datum-sub" id="spdSub">GS 0 kt</div>
+          </div>
+          <div class="compass-wrap">
+            <canvas id="compassCanvas"></canvas>
+            <div class="compass-pointer"></div>
+          </div>
+          <div class="datum alt">
+            <div class="datum-label">ALTITUDE</div>
+            <div class="datum-value"><span id="altValue">0</span><small>FT</small></div>
+            <div class="datum-sub" id="altSub">AGL 0 ft</div>
+          </div>
+        </div>
+
+        <div class="hud-side left">
+          <div class="mini-stat"><span>V/S</span><b id="vsValue">0</b><small>fpm</small></div>
+          <div class="mini-stat"><span>AOA</span><b id="aoaValue">0°</b></div>
+          <div class="mini-stat"><span>G</span><b id="gValue">1.0</b></div>
+        </div>
+        <div class="hud-side right">
+          <div class="flight-mode" id="flightMode">HOVER</div>
+          <div class="mini-stat wind"><span>WIND</span><b id="windValue">250°/03</b></div>
+        </div>
+
+        <div id="warning" class="warning hidden"></div>
+        <div id="toast" class="toast hidden"></div>
+
+        <div class="objective" id="objective">
+          <div class="obj-top"><span id="objStep">STEP 1 / 4</span><span id="objTimer">00:00</span></div>
+          <div class="obj-text" id="objText">Lift off and climb to 500 ft AGL</div>
+          <div class="obj-progress"><i id="objBar"></i></div>
+        </div>
+
+        <div class="deck" id="deck">
+          <div class="panel steer-panel">
+            <div class="panel-head"><span id="steerTitle">TILT CONTROL</span><span class="panel-tag" id="steerState">LIVE</span></div>
+            <div class="tilt-wrap" id="tiltWrap">
+              <div class="tilt-pad" id="tiltPad">
+                <div class="tilt-ring"></div><div class="tilt-cross h"></div><div class="tilt-cross v"></div>
+                <div class="tilt-dot" id="tiltDot"></div>
+              </div>
+              <button id="zeroBtn" class="small-btn" type="button">ZERO TILT</button>
+            </div>
+            <div class="joy-wrap hidden" id="joyWrap">
+              <div class="joystick" id="joystick"><div class="joy-ring"></div><div class="joy-knob" id="joyKnob"></div></div>
+            </div>
+          </div>
+
+          <div class="panel nacelle-panel">
+            <div class="panel-head"><span>NACELLE TILT</span><span class="panel-value" id="nacelleValue">90°</span></div>
+            <div class="nacelle-track">
+              <div class="nacelle-fill" id="nacelleFill"></div>
+              <div class="nacelle-ticks"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="nacelle-thumb" id="nacelleThumb"></div>
+            </div>
+            <div class="nacelle-labels"><span>FWD 0°</span><span>CONV 45°</span><span>VTOL 90°</span></div>
+            <div class="preset-row">
+              <button class="preset" data-nacelle="0" type="button"><b>FWD</b><small>0°</small></button>
+              <button class="preset" data-nacelle="45" type="button"><b>CONV</b><small>45°</small></button>
+              <button class="preset active" data-nacelle="90" type="button"><b>VTOL</b><small>90°</small></button>
+            </div>
+            <div class="rudder-row">
+              <button class="rudder-btn" id="yawLeft" type="button">◀ YAW</button>
+              <div class="nacelle-status" id="nacelleStatus">HOVER</div>
+              <button class="rudder-btn" id="yawRight" type="button">YAW ▶</button>
+            </div>
+          </div>
+
+          <div class="panel power-panel">
+            <div class="panel-head"><span>POWER</span><span class="panel-value amber" id="powerValue">12%</span></div>
+            <div class="power-body">
+              <div class="throttle" id="throttle">
+                <div class="throttle-fill" id="throttleFill"></div>
+                <div class="throttle-knob" id="throttleKnob"></div>
+                <div class="throttle-ticks"><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+              <div class="power-side">
+                <button class="step-btn" id="powerPlus" type="button">+</button>
+                <div class="trq-read"><span>TRQ</span><b id="torqueValue">12%</b></div>
+                <button class="step-btn" id="powerMinus" type="button">−</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="tiltHint" class="tilt-hint hidden"></div>
+      </section>
+
+      <!-- ============ PAUSE ============ -->
+      <section id="pauseOverlay" class="modal hidden">
+        <div class="modal-card">
+          <div class="modal-kicker">FLIGHT PAUSED</div>
+          <h2>HOLDING PATTERN</h2>
+          <div class="pause-grid">
+            <div class="setting">
+              <label>STEERING</label>
+              <div class="segmented small" id="pauseSteer">
+                <button type="button" data-mode="tilt" class="active"><b>TILT</b></button>
+                <button type="button" data-mode="touch"><b>STICK</b></button>
+              </div>
+            </div>
+            <div class="setting">
+              <label>TILT SENSITIVITY</label>
+              <div class="segmented small three" id="pauseSens">
+                <button type="button" data-sens="low">LOW</button>
+                <button type="button" data-sens="standard" class="active">STD</button>
+                <button type="button" data-sens="high">HIGH</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button id="resumeBtn" class="btn-primary" type="button">RESUME FLIGHT</button>
+            <button id="restartBtn" class="btn-ghost" type="button">RESTART</button>
+            <button id="abortBtn" class="btn-ghost" type="button">MISSIONS</button>
+          </div>
+          <div class="cheat">
+            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Use YAW buttons to turn on the ground and in a hover.</div>
+            <div><b>POWER</b> Drag the slider or tap + / −. Hover needs about 76% power in free air.</div>
+            <div><b>NACELLES</b> VTOL 90° to lift and land. CONV 45° and FWD 0° for forward flight. Conversion takes about 11 seconds.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ RESULT ============ -->
+      <section id="resultOverlay" class="modal hidden">
+        <div class="modal-card result-card">
+          <div class="modal-kicker" id="resultKicker">MISSION COMPLETE</div>
+          <h2 id="resultTitle">CHECKRIDE PASSED</h2>
+          <p id="resultDesc"></p>
+          <div class="result-grade">
+            <div class="grade" id="resultGrade">A</div>
+            <div class="result-meta"><span id="resultMetaTop">FLIGHT TIME</span><b id="resultTime">00:00</b><span id="resultMetaSub">CHECKRIDE · 4 STEPS</span></div>
+          </div>
+          <div class="result-stats" id="resultStats"></div>
+          <div class="modal-actions">
+            <button id="resultRetry" class="btn-primary" type="button">FLY AGAIN</button>
+            <button id="resultMissions" class="btn-ghost" type="button">MISSIONS</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="rotateNote" class="rotate-note"><b>↻ TIP</b> Unfold or turn your phone sideways for the full cockpit view.</div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
