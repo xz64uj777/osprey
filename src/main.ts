@@ -242,8 +242,8 @@ function showToast(msg: string, duration = 2500): void {
 // ---------------------------------------------------------------------------
 // Input mode UI
 // ---------------------------------------------------------------------------
-const TILT_MENU_HINT = 'Allow motion access when asked. Hold the phone naturally and tilt to steer. Tap ZERO TILT anytime to re-center.';
-const STICK_MENU_HINT = 'Use the left joystick to roll and pitch. The power slider and nacelle presets are under your right thumb.';
+const TILT_MENU_HINT = 'Allow motion access when asked. Hold the phone naturally and tilt to steer. To re-center, pause and tap ZERO TILT in the options.';
+const STICK_MENU_HINT = 'Use the left joystick to roll and pitch. The power toggle and the nacelle bar are under your right thumb.';
 
 function updateInputModeUI(): void {
   steerSelect.querySelectorAll<HTMLButtonElement>('button').forEach(b => b.classList.toggle('active', b.dataset.mode === inputMode));
@@ -392,8 +392,7 @@ function startMission(id: MissionId): void {
   controls.nacelleTarget = 90;
   controls.yaw = 0;
   yawSmoothed = 0;
-  keys.clear();
-  yawButtons.left.clear(); yawButtons.right.clear();
+  releaseHeldControls();
   appRoll = 0; appPitch = 0; touchRoll = 0; touchPitch = 0;
   resetJoystickVisual();
   accumulator = 0;
@@ -458,7 +457,7 @@ function startMission(id: MissionId): void {
   pendingResumeToast = '';
   audio.setActive(true);
   if (inputMode === 'touch') {
-    showToast(id === 'hover' ? 'FEATHER THE POWER SLIDER TO HOLD ALTITUDE' : 'DRAG THE RIGHT SLIDER FOR POWER', 2800);
+    showToast(id === 'hover' ? 'FEATHER THE POWER TOGGLE TO HOLD ALTITUDE' : 'HOLD + OR − TO SET POWER', 2800);
   }
   updateInputModeUI();
   refreshGateVisuals();
@@ -572,6 +571,7 @@ function updateSteering(dt: number): void {
   appRoll = clamp(r, -1, 1);
   appPitch = clamp(p, -1, 1);
   if (appState !== 'flying') return;
+  if (powerHold) controls.throttle = clamp(controls.throttle + powerHold.dir * POWER_RATE * dt, 0, 1);
   if (keys.has('KeyR') || keys.has('Equal')) controls.throttle = clamp(controls.throttle + 0.42 * dt, 0, 1);
   if (keys.has('KeyF') || keys.has('Minus')) controls.throttle = clamp(controls.throttle - 0.42 * dt, 0, 1);
 }
@@ -1289,7 +1289,7 @@ function crashTip(reason: string): string {
   if (/terrain/i.test(reason)) return 'Land on flat ground or Pad 01. Climb before flying toward the hills.';
   if (/wingtip/i.test(reason)) return 'Level the wings with small tilt inputs before touchdown.';
   if (/fuselage/i.test(reason)) return 'Keep the nose level in the flare. Use small pitch inputs.';
-  return 'Make small inputs. Tap ZERO TILT to re-center, and use the touch stick if needed.';
+  return 'Make small inputs. Re-center the tilt with ZERO TILT in the pause menu, and use the touch stick if needed.';
 }
 
 function fillResult(failed: boolean): void {
@@ -1417,7 +1417,7 @@ function updateTiltHint(now: number): void {
     if (!tiltHint.classList.contains('hidden')) hideTiltHint();
     if (!tiltLiveAnnounced) {
       tiltLiveAnnounced = true;
-      showToast('TILT CONTROL LIVE · TAP ZERO TILT TO RE-CENTER', 2400);
+      showToast('TILT CONTROL LIVE · ZERO TILT IS IN THE PAUSE MENU', 2600);
     }
     return;
   }
@@ -1428,14 +1428,15 @@ function updateTiltHint(now: number): void {
 }
 
 // ---------------------------------------------------------------------------
-// Joystick + sliders
+// Joystick, self-centering toggles and manual nacelle slider
 // ---------------------------------------------------------------------------
 const joystickEl = $id('joystick');
 const joyKnobEl = $id('joyKnob');
-const throttleEl = $id('throttle');
 let joyPointer: number | null = null;
-let throttlePointer: number | null = null;
 let joyMax = 34;
+const POWER_RATE = 0.34; // throttle change per second while a power toggle end is held
+let powerHold: { pointer: number; dir: 1 | -1; btn: HTMLElement } | null = null;
+let nacellePointer: number | null = null;
 
 function resetJoystickVisual(): void {
   joyKnobEl.style.transform = 'translate(0px, 0px)';
@@ -1475,28 +1476,83 @@ function bindJoystick(): void {
   joystickEl.addEventListener('lostpointercapture', end);
 }
 
-function setThrottleFromPointer(e: PointerEvent): void {
-  const r = throttleEl.getBoundingClientRect();
-  const f = 1 - clamp((e.clientY - r.top) / Math.max(1, r.height), 0, 1);
-  controls.throttle = f;
+function bindPowerToggle(): void {
+  const bind = (id: string, dir: 1 | -1) => {
+    const btn = $id(id);
+    btn.addEventListener('pointerdown', (e) => {
+      if (appState !== 'flying' || powerHold) return;
+      e.preventDefault();
+      btn.setPointerCapture(e.pointerId);
+      powerHold = { pointer: e.pointerId, dir, btn };
+      btn.classList.add('held');
+      controls.throttle = clamp(controls.throttle + dir * 0.02, 0, 1);
+      audio.click();
+    });
+    const end = (e: PointerEvent) => {
+      if (!powerHold || powerHold.pointer !== e.pointerId) return;
+      powerHold.btn.classList.remove('held');
+      powerHold = null;
+    };
+    btn.addEventListener('pointerup', end);
+    btn.addEventListener('pointercancel', end);
+    btn.addEventListener('lostpointercapture', end);
+  };
+  bind('powerPlus', 1);
+  bind('powerMinus', -1);
 }
-function bindThrottle(): void {
-  throttleEl.addEventListener('pointerdown', (e) => {
-    if (appState !== 'flying') return;
+
+function bindNacelleSlider(): void {
+  const slide = $id('nacelleSlide');
+  const track = $id('nacelleTrack');
+  const apply = (e: PointerEvent) => {
+    const r = track.getBoundingClientRect();
+    const f = clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1);
+    const deg = Math.round(f * 90);
+    controls.nacelleTarget = deg;
+    if (appState === 'flying') {
+      state.nacelleTarget = deg;
+      state.nacelleAngle = deg;
+    }
+    updateModeButtons();
+  };
+  slide.addEventListener('pointerdown', (e) => {
+    if (appState !== 'flying' || nacellePointer !== null) return;
     e.preventDefault();
-    throttlePointer = e.pointerId;
-    throttleEl.setPointerCapture(e.pointerId);
-    setThrottleFromPointer(e);
+    nacellePointer = e.pointerId;
+    slide.setPointerCapture(e.pointerId);
+    slide.classList.add('dragging');
+    apply(e);
   });
-  throttleEl.addEventListener('pointermove', (e) => {
-    if (throttlePointer !== e.pointerId) return;
+  slide.addEventListener('pointermove', (e) => {
+    if (nacellePointer !== e.pointerId) return;
     e.preventDefault();
-    setThrottleFromPointer(e);
+    apply(e);
   });
-  const end = (e: PointerEvent) => { if (throttlePointer === e.pointerId) throttlePointer = null; };
-  throttleEl.addEventListener('pointerup', end);
-  throttleEl.addEventListener('pointercancel', end);
-  throttleEl.addEventListener('lostpointercapture', end);
+  const end = (e: PointerEvent) => {
+    if (nacellePointer !== e.pointerId) return;
+    nacellePointer = null;
+    slide.classList.remove('dragging');
+  };
+  slide.addEventListener('pointerup', end);
+  slide.addEventListener('pointercancel', end);
+  slide.addEventListener('lostpointercapture', end);
+}
+
+function releaseHeldControls(): void {
+  keys.clear();
+  yawButtons.left.clear(); yawButtons.right.clear();
+  $id('yawLeft').classList.remove('held');
+  $id('yawRight').classList.remove('held');
+  if (powerHold) powerHold.btn.classList.remove('held');
+  powerHold = null;
+  nacellePointer = null;
+  $id('nacelleSlide').classList.remove('dragging');
+}
+
+function zeroTilt(): void {
+  tilt.zero();
+  noSignalSince = performance.now();
+  updateHudFast();
 }
 
 // ---------------------------------------------------------------------------
@@ -1524,7 +1580,8 @@ function bindUI(): void {
   updateLaunchLabel();
   updateInputModeUI();
   bindJoystick();
-  bindThrottle();
+  bindPowerToggle();
+  bindNacelleSlider();
 
   // Preflight steering toggle (does not request permission until launch).
   steerSelect.addEventListener('click', (e) => {
@@ -1571,12 +1628,13 @@ function bindUI(): void {
     updateHudSlow();
   });
   $id('camBtn').addEventListener('click', () => cycleCamera());
-  $id('zeroBtn').addEventListener('click', () => {
-    tilt.zero();
-    noSignalSince = performance.now();
+  $id('pauseZero').addEventListener('click', () => {
+    zeroTilt();
     audio.click();
-    showToast('TILT RE-CENTERED — HOLD NATURALLY', 1600);
-    updateHudFast();
+    pendingResumeToast = 'TILT CALIBRATED — HOLD PHONE NATURALLY';
+    const btn = $id('pauseZero');
+    btn.textContent = 'CALIBRATED — ZERO SET';
+    window.setTimeout(() => { btn.textContent = 'ZERO TILT — SET NEUTRAL'; }, 1400);
   });
 
   document.querySelectorAll<HTMLButtonElement>('.preset').forEach(btn => {
@@ -1593,17 +1651,6 @@ function bindUI(): void {
 
   bindRudderButton($id('yawLeft'), 'left');
   bindRudderButton($id('yawRight'), 'right');
-
-  $id('powerPlus').addEventListener('click', () => {
-    if (appState !== 'flying') return;
-    controls.throttle = clamp(controls.throttle + 0.02, 0, 1);
-    audio.click();
-  });
-  $id('powerMinus').addEventListener('click', () => {
-    if (appState !== 'flying') return;
-    controls.throttle = clamp(controls.throttle - 0.02, 0, 1);
-    audio.click();
-  });
 
   // Pause modal
   $id('resumeBtn').addEventListener('click', () => resumeFlight());
@@ -1646,9 +1693,7 @@ function cycleCamera(): void {
 function openPause(): void {
   if (appState !== 'flying') return;
   appState = 'paused';
-  keys.clear();
-  yawButtons.left.clear(); yawButtons.right.clear();
-  $id('yawLeft').classList.remove('held'); $id('yawRight').classList.remove('held');
+  releaseHeldControls();
   audio.setActive(false);
   audio.click();
   updateInputModeUI();
@@ -1690,7 +1735,7 @@ function bindKeyboard(): void {
     if (e.repeat) return;
     if (code === 'KeyG') $id('gearBtn').click();
     if (code === 'KeyC') cycleCamera();
-    if (code === 'KeyT') $id('zeroBtn').click();
+    if (code === 'KeyT') { zeroTilt(); audio.click(); showToast('TILT RE-CENTERED — HOLD NATURALLY', 1400); }
     if (code === 'Digit1') { controls.nacelleTarget = 0; updateModeButtons(); audio.click(); showToast('FWD 0° — FORWARD FLIGHT', 1400); }
     if (code === 'Digit2') { controls.nacelleTarget = 45; updateModeButtons(); audio.click(); showToast('CONV 45° — CONVERSION', 1400); }
     if (code === 'Digit3') { controls.nacelleTarget = 90; updateModeButtons(); audio.click(); showToast('VTOL 90° — HOVER', 1400); }
@@ -1699,10 +1744,8 @@ function bindKeyboard(): void {
   });
   window.addEventListener('keyup', (e) => { keys.delete(e.code); });
   window.addEventListener('blur', () => {
-    keys.clear();
-    yawButtons.left.clear(); yawButtons.right.clear();
+    releaseHeldControls();
     if (joyPointer !== null) { joyPointer = null; touchRoll = 0; touchPitch = 0; resetJoystickVisual(); }
-    if (throttlePointer !== null) throttlePointer = null;
   });
 }
 

@@ -56,7 +56,7 @@
               <span class="launch-label" id="launchLabel">LAUNCH CHECKRIDE</span>
               <span class="launch-arrow">→</span>
             </button>
-            <div class="launch-hint" id="launchHint">Allow motion access if asked. Hold the phone naturally and tilt to steer. Tap ZERO TILT anytime to re-center.</div>
+            <div class="launch-hint" id="launchHint">Allow motion access if asked. Hold the phone naturally and tilt to steer. To re-center, pause and tap ZERO TILT in the options.</div>
           </div>
           <div class="menu-foot">PROCEDURAL FLIGHT MODEL · NOT FOR REAL-WORLD FLIGHT TRAINING</div>
         </div>
@@ -124,7 +124,6 @@
                 <div class="tilt-ring"></div><div class="tilt-cross h"></div><div class="tilt-cross v"></div>
                 <div class="tilt-dot" id="tiltDot"></div>
               </div>
-              <button id="zeroBtn" class="small-btn" type="button">ZERO TILT</button>
             </div>
             <div class="joy-wrap hidden" id="joyWrap">
               <div class="joystick" id="joystick"><div class="joy-ring"></div><div class="joy-knob" id="joyKnob"></div></div>
@@ -133,12 +132,14 @@
 
           <div class="panel nacelle-panel">
             <div class="panel-head"><span>NACELLE TILT</span><span class="panel-value" id="nacelleValue">90°</span></div>
-            <div class="nacelle-track">
-              <div class="nacelle-fill" id="nacelleFill"></div>
-              <div class="nacelle-ticks"><i></i><i></i><i></i><i></i><i></i></div>
-              <div class="nacelle-thumb" id="nacelleThumb"></div>
+            <div class="nacelle-slide" id="nacelleSlide" aria-label="Nacelle tilt, drag between FWD and VTOL">
+              <div class="nacelle-track" id="nacelleTrack">
+                <div class="nacelle-fill" id="nacelleFill"></div>
+                <div class="nacelle-ticks"><i></i><i></i><i></i><i></i><i></i></div>
+                <div class="nacelle-thumb" id="nacelleThumb"></div>
+              </div>
+              <div class="nacelle-labels"><span>FWD 0°</span><span>CONV 45°</span><span>VTOL 90°</span></div>
             </div>
-            <div class="nacelle-labels"><span>FWD 0°</span><span>CONV 45°</span><span>VTOL 90°</span></div>
             <div class="preset-row">
               <button class="preset" data-nacelle="0" type="button"><b>FWD</b><small>0°</small></button>
               <button class="preset" data-nacelle="45" type="button"><b>CONV</b><small>45°</small></button>
@@ -160,9 +161,9 @@
                 <div class="throttle-ticks"><i></i><i></i><i></i><i></i><i></i></div>
               </div>
               <div class="power-side">
-                <button class="step-btn" id="powerPlus" type="button">+</button>
+                <button class="step-btn" id="powerPlus" type="button" aria-label="Increase power">+</button>
                 <div class="trq-read"><span>TRQ</span><b id="torqueValue">12%</b></div>
-                <button class="step-btn" id="powerMinus" type="button">−</button>
+                <button class="step-btn" id="powerMinus" type="button" aria-label="Decrease power">−</button>
               </div>
             </div>
           </div>
@@ -191,6 +192,10 @@
                 <button type="button" data-sens="high">HIGH</button>
               </div>
             </div>
+            <div class="setting setting-wide">
+              <label>TILT CALIBRATION</label>
+              <button id="pauseZero" class="cal-btn" type="button">ZERO TILT — SET NEUTRAL</button>
+            </div>
           </div>
           <div class="modal-actions">
             <button id="resumeBtn" class="btn-primary" type="button">RESUME FLIGHT</button>
@@ -198,9 +203,10 @@
             <button id="abortBtn" class="btn-ghost" type="button">MISSIONS</button>
           </div>
           <div class="cheat">
-            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Use YAW buttons to turn on the ground and in a hover.</div>
-            <div><b>POWER</b> Drag the slider or tap + / −. Hover needs about 76% power in free air.</div>
-            <div><b>NACELLES</b> VTOL 90° to lift and land. CONV 45° and FWD 0° for forward flight. Conversion takes about 11 seconds.</div>
+            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Hold ◀ YAW or YAW ▶ to turn; the toggle returns to center when you let go.</div>
+            <div><b>POWER</b> Hold + or − to add or cut power. The toggle returns to center when you let go. Hover needs about 76% power in free air.</div>
+            <div><b>NACELLES</b> Drag the nacelle bar to move by hand between VTOL 90° and FWD 0°, or tap a preset (auto conversion about 11 seconds).</div>
+            <div><b>OPTIONS</b> Pause (II) holds steering, tilt sensitivity and ZERO TILT calibration.</div>
           </div>
         </div>
       </section>
