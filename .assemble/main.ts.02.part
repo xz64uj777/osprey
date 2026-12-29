@@ -1,0 +1,402 @@
+  if (!controls.gearDown && !state.onGround && aglFt < 280) {
+    return { text: 'GEAR UP — LOWER GEAR', danger: false };
+  }
+  if (runtime.id === 'hover' && runtime.step === 0 && !state.onGround) {
+    const padD = Math.hypot(state.pos.x - PAD01_X, state.pos.z - PAD01_Z);
+    if (padD > 27) return { text: 'DRIFTING — TILT INTO THE WIND', danger: false };
+  }
+  if (state.kias > 305) {
+    return { text: 'OVERSPEED — EASE OFF THE POWER', danger: false };
+  }
+  if (!state.onGround && state.nacelleAngle < 45 && state.kias < 125 && aglFt > 30) {
+    return { text: 'LOW AIRSPEED — TILT NACELLES UP', danger: false };
+  }
+  return null;
+}
+
+function updateHudSlow(): void {
+  if (appState === 'menu') return;
+  const mode = modeInfo();
+  $id('spdValue').textContent = String(Math.round(state.kias));
+  $id('spdSub').textContent = `GS ${Math.round(state.groundSpeed)} kt`;
+  $id('altValue').textContent = String(Math.round(state.mslFt));
+  $id('altSub').textContent = `AGL ${Math.max(0, Math.round(state.agl * 3.28084))} ft`;
+  $id('vsValue').textContent = `${state.verticalSpeedFpm > 0 ? '+' : ''}${Math.round(state.verticalSpeedFpm / 10) * 10}`;
+  $id('aoaValue').textContent = `${(state.aoa * 180 / Math.PI).toFixed(1)}°`;
+  $id('gValue').textContent = state.gLoad.toFixed(1);
+  const fm = $id('flightMode');
+  fm.textContent = mode.label;
+  fm.className = `flight-mode ${mode.cls}`;
+  const modeText = state.onGround ? 'WEIGHT ON WHEELS' : `${mode.label} · ${Math.round(state.agl * 3.28084)} FT AGL`;
+  $id('hudMission').textContent = currentDefById(currentMission).title;
+  $id('hudPhase').textContent = state.crashed ? 'AIRFRAME LOST' : modeText;
+  if (appState === 'crashed' && lastPhaseText !== 'crashed') { $id('hudPhase').textContent = 'FLIGHT TERMINATED'; }
+  lastPhaseText = appState;
+
+  $id('powerValue').textContent = `${Math.round(controls.throttle * 100)}%`;
+  $id('torqueValue').textContent = `${Math.round(state.torquePct)}%`;
+  $id('nacelleValue').textContent = `${Math.round(state.nacelleAngle)}°`;
+
+  // Preset buttons reflect the selected target.
+  updateModeButtons();
+
+  // Nacelle status
+  const ns = $id('nacelleStatus');
+  if (state.nacelleMoving) {
+    ns.textContent = controls.nacelleTarget >= 89 ? 'TILT UP' : controls.nacelleTarget <= 1 ? 'TILT FWD' : 'CONVERT';
+  } else {
+    ns.textContent = state.nacelleAngle >= 75 ? 'HOVER' : state.nacelleAngle <= 20 ? 'FORWARD' : 'CONVERSION';
+  }
+
+  // Gear button
+  const gb = $id('gearBtn');
+  gb.classList.toggle('gear-up', !(controls.gearDown));
+
+  // Steering tag
+  const ss = $id('steerState');
+  if (inputMode === 'tilt') {
+    const live = tilt.enabled && tilt.hasSignal;
+    ss.textContent = live ? 'LIVE' : 'WAIT';
+    ss.classList.toggle('off', !live);
+    steerStateVisible(live);
+  } else {
+    ss.textContent = 'MANUAL';
+    ss.classList.remove('off');
+    steerStateVisible(true);
+  }
+  $id('steerTitle').textContent = inputMode === 'tilt' ? 'TILT CONTROL' : 'TOUCH STICK';
+
+  // Objective
+  $id('objStep').textContent = runtime.stepLabel;
+  $id('objText').textContent = runtime.stepText;
+  $id('objTimer').textContent = fmtTime(state.flightTime);
+  $id('objBar').style.width = `${Math.round(runtime.progress * 100)}%`;
+
+  // Warnings
+  const w = warningForState();
+  if (w) {
+    if (w.text !== lastWarnText) {
+      warningEl.textContent = w.text;
+      warningEl.className = `warning${w.danger ? '' : ' caution'}`;
+      lastWarnText = w.text;
+    }
+    warningEl.classList.remove('hidden');
+    if (w.danger && elapsed - lastWarnBeep > 2.2 && state.flightTime > 1) {
+      audio.beep(); lastWarnBeep = elapsed;
+    }
+  } else {
+    warningEl.classList.add('hidden');
+    lastWarnText = '';
+  }
+  hudSlowUnlocked = true;
+  void hudSlowUnlocked;
+}
+
+function currentDefById(id: MissionId): MissionDef { return MISSIONS.find(m => m.id === id)!; }
+function steerStateVisible(_live: boolean): void { /* reserved */ }
+
+function updateHudFast(): void {
+  if (appState === 'menu') return;
+  // Tilt bubble
+  const dot = $id('tiltDot');
+  if (inputMode === 'tilt') {
+    const live = tilt.enabled && tilt.hasSignal;
+    const r = live ? appRoll : kbdRoll();
+    const p = live ? appPitch : kbdPitch();
+    dot.style.transform = `translate(${(r * 26).toFixed(1)}px, ${(-p * 26).toFixed(1)}px)`;
+    dot.classList.toggle('off', !live);
+  }
+  // Throttle slider & power fill
+  const pct = clamp(controls.throttle, 0, 1) * 100;
+  $id('throttleFill').style.height = `${pct}%`;
+  $id('throttleKnob').style.bottom = `${pct}%`;
+  // Nacelle bar
+  const np = clamp(state.nacelleAngle / 90, 0, 1) * 100;
+  $id('nacelleFill').style.width = `${np}%`;
+  $id('nacelleThumb').style.left = `${np}%`;
+}
+
+function drawCompass(): void {
+  const c = compassCanvas;
+  const wCss = c.clientWidth, hCss = c.clientHeight;
+  if (wCss < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const bw = Math.round(wCss * dpr), bh = Math.round(hCss * dpr);
+  if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
+  const ctx = c.getContext('2d')!;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, wCss, hCss);
+  const hdg = state.heading;
+  const ppd = wCss / 108;
+  const span = 52;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const start = Math.floor((hdg - span) / 5) * 5;
+  for (let d = start; d <= hdg + span; d += 5) {
+    const dn = ((d % 360) + 360) % 360;
+    const delta = d - hdg;
+    if (Math.abs(delta) > span) continue;
+    const x = wCss / 2 + delta * ppd;
+    const fade = 1 - Math.pow(Math.abs(delta) / span, 2.2) * 0.78;
+    const major = dn % 10 === 0;
+    ctx.globalAlpha = fade * (major ? 0.95 : 0.55);
+    ctx.strokeStyle = major ? '#dfeee6' : '#a6bcb0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, hCss - (major ? 18 : 14));
+    ctx.lineTo(x, hCss - (major ? 10 : 12));
+    ctx.stroke();
+    if (dn % 30 === 0) {
+      const labels: Record<number, string> = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
+      const isCard = labels[dn] !== undefined;
+      ctx.fillStyle = isCard ? '#ffb44a' : '#e9f1eb';
+      ctx.font = `${isCard ? '700 13px' : '500 10px'} "Barlow Condensed", sans-serif`;
+      ctx.globalAlpha = fade;
+      ctx.fillText(isCard ? labels[dn] : String(Math.round(dn / 10)).padStart(2, '0'), x, 14);
+    } else if (dn % 10 === 0) {
+      ctx.fillStyle = '#c4d4ca';
+      ctx.font = '400 8px "IBM Plex Mono", monospace';
+      ctx.globalAlpha = fade * 0.75;
+      ctx.fillText(String(Math.round(dn / 10)) + '', x, 24);
+    }
+  }
+  ctx.globalAlpha = 1;
+  // Center pointer and current heading box
+  ctx.fillStyle = '#ffb44a';
+  ctx.beginPath();
+  ctx.moveTo(wCss / 2, hCss - 3);
+  ctx.lineTo(wCss / 2 - 5.5, hCss - 11);
+  ctx.lineTo(wCss / 2 + 5.5, hCss - 11);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(6,11,13,0.8)';
+  ctx.fillRect(wCss / 2 - 19, hCss - 33, 38, 17);
+  ctx.strokeStyle = 'rgba(255,180,74,0.45)'; ctx.lineWidth = 1;
+  ctx.strokeRect(wCss / 2 - 18.5, hCss - 32.5, 37, 16);
+  ctx.fillStyle = '#ffcf7a';
+  ctx.font = '600 11px "IBM Plex Mono", monospace';
+  ctx.fillText(String(Math.round(hdg) % 360).padStart(3, '0'), wCss / 2, hCss - 23.5);
+}
+
+function drawFlightHud(): void {
+  const w = window.innerWidth, h = window.innerHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (hudCanvas.width !== Math.round(w * dpr) || hudCanvas.height !== Math.round(h * dpr)) {
+    hudCanvas.width = Math.round(w * dpr);
+    hudCanvas.height = Math.round(h * dpr);
+  }
+  const ctx = hudCtx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (appState === 'menu') return;
+
+  const cx = w / 2, cy = h * 0.455;
+  const scale = clamp(h / 720, 0.82, 1.12);
+  const hudCol = '134,247,193';
+  const amber = '255,180,74';
+  const ladderAlpha = camMode === 1 ? 0.88 : camMode === 0 ? 0.27 : 0.16;
+
+  // ---------------- Pitch ladder ----------------
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, h * 0.16, w, h * (camMode === 1 ? 0.58 : 0.44));
+  ctx.clip();
+  ctx.translate(cx, cy);
+  ctx.rotate(-state.roll);
+  const K = 4.4 * scale;
+  const pitchDeg = (state.pitch * 180) / Math.PI;
+  ctx.lineWidth = 1.4;
+  ctx.font = '500 9px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let d = -30; d <= 30; d += 5) {
+    const y = (pitchDeg - d) * K;
+    if (Math.abs(y) > h * 0.24) continue;
+    const major = d % 10 === 0;
+    const half = (d === 0 ? 190 : major ? 72 : 42) * scale;
+    ctx.strokeStyle = `rgba(${hudCol},${ladderAlpha * (d === 0 ? 1 : 0.8)})`;
+    ctx.fillStyle = `rgba(${hudCol},${ladderAlpha * 0.85})`;
+    ctx.setLineDash(d < 0 ? [7, 5] : []);
+    ctx.beginPath();
+    if (d === 0) {
+      ctx.moveTo(-half, y); ctx.lineTo(-38 * scale, y);
+      ctx.moveTo(38 * scale, y); ctx.lineTo(half, y);
+    } else {
+      ctx.moveTo(-half, y); ctx.lineTo(-14 * scale, y);
+      ctx.moveTo(14 * scale, y); ctx.lineTo(half, y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (major && d !== 0) {
+      const label = String(Math.abs(d));
+      ctx.fillText(label, -(half + 11 * scale), y);
+      ctx.fillText(label, half + 11 * scale, y);
+    }
+    if (d !== 0) {
+      // short end ticks pointing toward the horizon
+      const tick = d > 0 ? 6 * scale : -6 * scale;
+      ctx.beginPath();
+      ctx.moveTo(-half, y); ctx.lineTo(-half, y + tick);
+      ctx.moveTo(half, y); ctx.lineTo(half, y + tick);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // ---------------- Aircraft reference symbol ----------------
+  ctx.save();
+  ctx.strokeStyle = `rgba(${hudCol},${camMode === 1 ? 1 : 0.86})`;
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'miter';
+  const bw = 38 * scale;
+  ctx.beginPath();
+  ctx.moveTo(cx - bw, cy); ctx.lineTo(cx - 12, cy); ctx.lineTo(cx - 7, cy + 6);
+  ctx.moveTo(cx + bw, cy); ctx.lineTo(cx + 12, cy); ctx.lineTo(cx + 7, cy + 6);
+  ctx.stroke();
+  ctx.fillStyle = `rgba(${hudCol},0.95)`;
+  ctx.beginPath(); ctx.arc(cx, cy, 2.2, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  // ---------------- Flight path marker (velocity vector) ----------------
+  if (state.tas > 10 && !state.crashed) {
+    _v1.copy(state.vel).normalize().multiplyScalar(600).add(camera.position);
+    projectPoint(_v1, w, h, true, (sx, sy, onScreen) => {
+      if (!onScreen) return;
+      const dx = sx - cx, dy = sy - cy;
+      if (dx * dx + dy * dy > (Math.min(w, h) * 0.42) ** 2) return;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,207,122,0.92)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(sx, sy, 6.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(sx - 6.2, sy); ctx.lineTo(sx - 17, sy);
+      ctx.moveTo(sx + 6.2, sy); ctx.lineTo(sx + 17, sy);
+      ctx.moveTo(sx, sy - 6.2); ctx.lineTo(sx, sy - 13);
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+
+  // ---------------- Target marker ----------------
+  if (runtime.targetPos && (appState === 'flying' || appState === 'complete') && runtime.targetKind) {
+    drawTargetMarker(ctx, w, h, cx, cy, runtime.targetPos, runtime.targetLabel, runtime.targetKind === 'pad');
+  }
+}
+
+const _proj = new THREE.Vector3(), _camSpace = new THREE.Vector3(), _camInv = new THREE.Quaternion();
+function projectPoint(worldPos: THREE.Vector3, w: number, h: number, _raw: boolean, cb: (sx: number, sy: number, onScreen: boolean) => void): void {
+  _camSpace.copy(worldPos).applyMatrix4(camera.matrixWorldInverse);
+  const inFront = _camSpace.z < -0.1;
+  _proj.copy(worldPos).project(camera);
+  let sx = (_proj.x * 0.5 + 0.5) * w;
+  let sy = (-_proj.y * 0.5 + 0.5) * h;
+  const onScreen = inFront && sx > 6 && sx < w - 6 && sy > 6 && sy < h - 6;
+  if (!inFront) {
+    // Direction-only hint for targets behind the camera.
+    const dx = _camSpace.x, dy = -_camSpace.y;
+    const len = Math.hypot(dx, dy) || 1;
+    sx = w / 2 + (dx / len) * w * 2;
+    sy = h / 2 + (dy / len) * h * 2;
+  }
+  cb(sx, sy, onScreen);
+}
+
+function drawTargetMarker(ctx: CanvasRenderingContext2D, w: number, h: number, cx: number, cy: number, target: THREE.Vector3, label: string, isPad: boolean): void {
+  const deckH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--deck-h')) || 168;
+  const L = 46, R = w - 46, T = 142, B = h - deckH - 86;
+  _camSpace.copy(target).applyMatrix4(camera.matrixWorldInverse);
+  _proj.copy(target).project(camera);
+  const inFront = _camSpace.z < -0.1;
+  let dx: number, dy: number;
+  if (inFront) {
+    dx = _camSpace.x; dy = -_camSpace.y;
+  } else {
+    dx = _camSpace.x; dy = -_camSpace.y;
+  }
+  const ndcX = (_proj.x * 0.5 + 0.5) * w;
+  const ndcY = (-_proj.y * 0.5 + 0.5) * h;
+  let mx: number, my: number, offscreen = false;
+  const margin = 30;
+  if (inFront && ndcX > L + margin && ndcX < R - margin && ndcY > T + margin && ndcY < B - margin) {
+    mx = ndcX; my = ndcY;
+  } else {
+    offscreen = true;
+    let vx = dx, vy = dy;
+    const len = Math.hypot(vx, vy);
+    if (len < 1e-5) { vx = 0; vy = -1; } else { vx /= len; vy /= len; }
+    // Start from the HUD optical center and find the nearest frame edge.
+    let t = Infinity;
+    if (vx > 1e-4) t = Math.min(t, (R - margin * 0.4 - cx) / vx);
+    if (vx < -1e-4) t = Math.min(t, (L + margin * 0.4 - cx) / vx);
+    if (vy > 1e-4) t = Math.min(t, (B - margin * 0.4 - cy) / vy);
+    if (vy < -1e-4) t = Math.min(t, (T + margin * 0.4 - cy) / vy);
+    if (!isFinite(t) || t <= 0) t = 40;
+    mx = cx + vx * t;
+    my = cy + vy * t;
+  }
+  const dist = state.pos.distanceTo(target);
+  const color = isPad ? '134,247,193' : '255,180,74';
+  const pulse = 0.5 + 0.5 * Math.sin(elapsed * 4.2);
+  ctx.save();
+  // Bracket
+  const s = 26;
+  ctx.strokeStyle = `rgba(${color},${offscreen ? 0.9 : 0.95})`;
+  ctx.lineWidth = 2;
+  const c = s + (offscreen ? 0 : (1 - pulse) * 6);
+  ctx.beginPath();
+  for (const [ox, oy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+    ctx.moveTo(mx + ox * c, my + oy * (c - 11));
+    ctx.lineTo(mx + ox * c, my + oy * c);
+    ctx.lineTo(mx + ox * (c - 11), my + oy * c);
+  }
+  ctx.stroke();
+  if (offscreen) {
+    // Arrowhead on the edge pointing toward the target
+    const ang = Math.atan2(my - cy, mx - cx);
+    ctx.translate(mx, my);
+    ctx.rotate(ang);
+    ctx.fillStyle = `rgba(${color},0.95)`;
+    ctx.beginPath();
+    ctx.moveTo(34, 0); ctx.lineTo(20, -8); ctx.lineTo(20, 8);
+    ctx.closePath(); ctx.fill();
+    ctx.rotate(-ang);
+    ctx.translate(-mx, -my);
+  } else {
+    // Center dot / diamond for pads
+    ctx.fillStyle = `rgba(${color},${0.55 + pulse * 0.4})`;
+    if (isPad) {
+      ctx.beginPath(); ctx.moveTo(mx, my - 6); ctx.lineTo(mx + 6, my); ctx.lineTo(mx, my + 6); ctx.lineTo(mx - 6, my); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.arc(mx, my, 3.4, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // Labels
+  const distText = dist < 1000 ? `${Math.round(dist)} m` : `${(dist / 1000).toFixed(2)} km`;
+  ctx.font = '600 10px "IBM Plex Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const labelY = clamp(my - 44, T - 8, B + 20);
+  const subY = clamp(my + 44, T + 12, B + 16);
+  const tw = ctx.measureText(label).width + 12;
+  ctx.fillStyle = 'rgba(6,11,13,0.72)';
+  ctx.fillRect(mx - tw / 2, labelY - 9, tw, 17);
+  ctx.fillStyle = `rgba(${color},0.98)`;
+  ctx.fillText(label, mx, labelY);
+  ctx.font = '500 9px "IBM Plex Mono", monospace';
+  const sw = ctx.measureText(distText).width + 10;
+  ctx.fillStyle = 'rgba(6,11,13,0.62)';
+  ctx.fillRect(mx - sw / 2, subY - 8, sw, 15);
+  ctx.fillStyle = 'rgba(235,243,236,0.92)';
+  ctx.fillText(distText, mx, subY);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Camera
+// ---------------------------------------------------------------------------
+const menuCamPos = new THREE.Vector3();
+const menuCamTarget = new THREE.Vector3();
+
+function updateMenuCamera(dt: number): void {
+  const aspect = camera.aspect;
+  const R = clamp(25 + (1 / aspect - 1) * 13, 22, 40);
+  const ang = 0.55 + elapsed * 0.085;
