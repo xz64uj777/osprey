@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import '@fontsource/barlow-condensed/500.css';
 import '@fontsource/barlow-condensed/600.css';
 import '@fontsource/barlow-condensed/700.css';
@@ -9,7 +10,7 @@ import './style.css';
 import * as THREE from 'three';
 import { OspreyModel, OspreyPose } from './aircraft';
 import {
-  World, createWorld, createGate, createPadBeacon, groundInfo, terrainHeight, BASE_ELEV,
+  World, createWorld, createPadBeacon, groundInfo, BASE_ELEV,
   PAD01_X, PAD01_Z, PAD01_RADIUS, onPad01,
 } from './world';
 import {
@@ -18,6 +19,7 @@ import {
 } from './physics';
 import { TiltController, TiltSensitivity, TiltNeutralPoint } from './tilt';
 import { SimAudio } from './audio';
+import { MISSIONS, SITES, sitePosition, qualifiesLanding, advanceDwell, fuelAfter, rewardCareer, repairCareer, repairCost, canFly, EMPTY_CAREER, simFrameSeconds, assistThrottle, type MissionId, type MissionDef, type Career } from './operations';
 
 // ---------------------------------------------------------------------------
 // DOM helpers
@@ -50,27 +52,9 @@ const steerTitle = $id('steerTitle');
 // ---------------------------------------------------------------------------
 // Mission metadata
 // ---------------------------------------------------------------------------
-type MissionId = 'checkride' | 'hover' | 'coast' | 'free';
 type InputMode = 'tilt' | 'touch';
 type AppState = 'menu' | 'flying' | 'paused' | 'complete' | 'crashed';
 type NacelleSensitivity = 'low' | 'standard' | 'high';
-
-interface MissionDef { id: MissionId; code: string; tag: string; title: string; desc: string; }
-
-const MISSIONS: MissionDef[] = [
-  { id: 'checkride', code: '01', tag: 'FULL PROFILE', title: 'CHECKRIDE', desc: 'Lift off, convert to forward flight, hit Gate Alpha, then land back on Pad 01.' },
-  { id: 'hover', code: '02', tag: 'PRECISION', title: 'HOVER TRIAL', desc: 'Hold a steady hover over Pad 01 for 15 seconds. Then set down softly.' },
-  { id: 'coast', code: '03', tag: '3 GATES', title: 'COAST RUN', desc: 'Fly three gates along the coast in forward flight. Fastest time wins.' },
-  { id: 'free', code: '04', tag: 'SANDBOX', title: 'FREE FLIGHT', desc: 'No rules. Explore the coast, test the envelope, and land when you like.' },
-];
-
-const COAST_GATE_DEFS: { pos: THREE.Vector3; label: string }[] = [
-  { pos: new THREE.Vector3(1050, 345, 300), label: 'GATE 1' },
-  { pos: new THREE.Vector3(3100, 345, 640), label: 'GATE 2' },
-  { pos: new THREE.Vector3(5000, 355, -40), label: 'GATE 3' },
-];
-const ALPHA_GATE_POS = new THREE.Vector3(1380, Math.max(terrainHeight(1380, -1380) + 150, 265), -1380);
-const ALPHA_GATE_NORMAL = new THREE.Vector3(ALPHA_GATE_POS.x, 0, ALPHA_GATE_POS.z).normalize();
 const PAD_TARGET = new THREE.Vector3(PAD01_X, BASE_ELEV + 2.0, PAD01_Z);
 
 function padTargetVec(): THREE.Vector3 { return PAD_TARGET; }
@@ -138,8 +122,8 @@ const tilt = new TiltController();
 const audio = new SimAudio();
 
 let appState: AppState = 'menu';
-let selectedMission: MissionId = 'checkride';
-let currentMission: MissionId = 'checkride';
+let selectedMission: MissionId = 'supply';
+let currentMission: MissionId = 'supply';
 let inputMode: InputMode = 'tilt';
 const CAM_NAMES = ['CHASE', 'COCKPIT', 'WIDE', 'ORBIT', 'TOP'] as const;
 const CAM_COCKPIT = 1, CAM_ORBIT = 3, CAM_TOP = 4;
@@ -151,6 +135,35 @@ let orbitElev = ORBIT_ELEV_DEF;
 const NACELLE_SENS_GAIN: Record<NacelleSensitivity, number> = { low: 0.5, standard: 1, high: 2 };
 const NACELLE_SENS_NAME: Record<NacelleSensitivity, string> = { low: 'LOW', standard: 'STANDARD', high: 'HIGH' };
 let nacelleSensitivity: NacelleSensitivity = 'standard';
+type Quality = 'low' | 'standard' | 'high';
+let quality: Quality = 'standard';
+let fps = 60, fuel=100, holdAltitude:number|null=null, lastSaveAt=0;
+let career: Career = loadCareer();
+const CAREER_KEY='osprey-career-v1', FLIGHT_KEY='osprey-flight-v1';
+function loadCareer():Career {
+  try {
+    const c=JSON.parse(localStorage.getItem('osprey-career-v1')||'null');
+    if(c && Number.isFinite(c.credits) && Number.isFinite(c.condition) && Number.isFinite(c.sorties) && Array.isArray(c.completed))
+      return {credits:Math.max(0,c.credits),condition:clamp(c.condition,45,100),sorties:Math.max(0,c.sorties),completed:[...new Set<MissionId>(c.completed.filter((id:MissionId)=>MISSIONS.some(m=>m.id===id&&m.legs.length)))]};
+  }catch{}
+  return {...EMPTY_CAREER,completed:[]};
+}
+function saveCareer(){try{localStorage.setItem(CAREER_KEY,JSON.stringify(career));}catch{}}
+function renderCareer(){
+  $id('careerStats').textContent=`${Math.round(career.credits)} CR · AIRFRAME ${Math.round(career.condition)}% · ${career.completed.length}/6 CONTRACTS`;
+  const b=$id<HTMLButtonElement>('repairBtn');const cost=repairCost(career);
+  b.textContent=cost===0?'AIRFRAME SERVICED':`SERVICE · ${cost} CR`;
+  b.disabled=cost===0||career.credits<cost;
+  $id<HTMLButtonElement>('restoreFlight').classList.toggle('hidden',!readFlight());
+}
+function clearFlight(){try{localStorage.removeItem(FLIGHT_KEY);}catch{}}
+function applyQuality(){
+  const target=quality==='low'?0.8:quality==='high'?2:1.25;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,target));
+  renderer.shadowMap.enabled=quality!=='low';
+  resize();
+}
+
 
 // ---------------------------------------------------------------------------
 // Local persistence: options (steering, sensitivities, tilt neutral point)
@@ -160,6 +173,7 @@ interface SavedOptions {
   tiltSensitivity: TiltSensitivity;
   nacelleSensitivity: NacelleSensitivity;
   neutral: TiltNeutralPoint | null;
+  quality: Quality;
 }
 const OPTIONS_KEY = 'osprey-options-v1';
 const SENS_VALUES = ['low', 'standard', 'high'];
@@ -179,7 +193,7 @@ function saveOptions(): void {
     steering: inputMode,
     tiltSensitivity: tilt.sensitivity,
     nacelleSensitivity,
-    neutral: savedNeutral,
+    neutral: savedNeutral, quality,
   };
   try { localStorage.setItem(OPTIONS_KEY, JSON.stringify(opts)); } catch { /* ignore */ }
 }
@@ -188,6 +202,7 @@ function applySavedOptions(): void {
   if (o.steering === 'tilt' || o.steering === 'touch') inputMode = o.steering;
   if (o.tiltSensitivity && SENS_VALUES.includes(o.tiltSensitivity)) tilt.sensitivity = o.tiltSensitivity;
   if (o.nacelleSensitivity && SENS_VALUES.includes(o.nacelleSensitivity)) nacelleSensitivity = o.nacelleSensitivity;
+  if(o.quality && SENS_VALUES.includes(o.quality)) quality=o.quality;
   const n = o.neutral;
   if (n && typeof n === 'object' && Number.isFinite(n.roll) && Number.isFinite(n.pitch) && Number.isFinite(n.angle)) {
     savedNeutral = { roll: n.roll, pitch: n.pitch, angle: n.angle };
@@ -225,7 +240,6 @@ let yawLatch: 'left' | 'right' | null = null;
 let prevTouchdownRef: TouchdownInfo | null = null;
 let lastTouchdown: (TouchdownInfo & { time: number; x: number; z: number; onPad01: boolean }) | null = null;
 
-interface GateInst { group: THREE.Group; pos: THREE.Vector3; label: string; passed: boolean; }
 interface Runtime {
   id: MissionId;
   step: number;
@@ -237,7 +251,6 @@ interface Runtime {
   holdOutsideTimer: number;
   holdOffsetSum: number;
   holdOffsetCount: number;
-  gates: GateInst[];
   lastPadTouchAt: number;
   maxKias: number;
   maxAltFt: number;
@@ -247,11 +260,10 @@ interface Runtime {
   stepText: string;
   targetPos: THREE.Vector3 | null;
   targetLabel: string;
-  targetKind: 'gate' | 'pad' | '';
+  targetKind: 'pad' | '';
   landSink: number;
   landSpeed: number;
   landOffset: number;
-  gatesCleared: number;
   done: boolean;
   resultAt: number;
   freeLandedOnce: boolean;
@@ -260,12 +272,12 @@ function blankRuntime(id: MissionId): Runtime {
   return {
     id, step: 0, stepCount: 1, stepEnteredAt: 0, stepStartDist: 0, condTimer: 0,
     holdTimer: 0, holdOutsideTimer: 0, holdOffsetSum: 0, holdOffsetCount: 0,
-    gates: [], lastPadTouchAt: -1, maxKias: 0, maxAltFt: 0, maxG: 1,
+    lastPadTouchAt: -1, maxKias: 0, maxAltFt: 0, maxG: 1,
     progress: 0, stepLabel: 'STEP 1', stepText: '', targetPos: null, targetLabel: '', targetKind: '',
-    landSink: 0, landSpeed: 0, landOffset: 0, gatesCleared: 0, done: false, resultAt: 0, freeLandedOnce: false,
+    landSink: 0, landSpeed: 0, landOffset: 0, done: false, resultAt: 0, freeLandedOnce: false,
   };
 }
-let runtime: Runtime = blankRuntime('checkride');
+let runtime: Runtime = blankRuntime('supply');
 
 // camera smoothing
 const camPos = new THREE.Vector3();
@@ -317,6 +329,7 @@ function updateInputModeUI(): void {
 }
 
 function updateOptionButtons(): void {
+  document.querySelectorAll<HTMLButtonElement>('#pauseQuality button').forEach(b=>b.classList.toggle('active',b.dataset.quality===quality));
   pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSens button').forEach(b => b.classList.toggle('active', b.dataset.sens === tilt.sensitivity));
   pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseNacSens button').forEach(b => b.classList.toggle('active', b.dataset.nacsens === nacelleSensitivity));
 }
@@ -354,13 +367,16 @@ async function setInputMode(mode: InputMode, requestPermission = false): Promise
 // ---------------------------------------------------------------------------
 function renderMissions(): void {
   missionGrid.innerHTML = '';
+  renderCareer();
   for (const m of MISSIONS) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'mission-card' + (selectedMission === m.id ? ' active' : '');
     btn.dataset.mission = m.id;
     const best = bestTimes[m.id];
-    const tag = best != null ? `BEST ${fmtTime(best)}` : m.tag;
+    const unlocked=canFly(m.id,career);
+    const tag = !unlocked ? `LOCKED · ${m.unlock} WINS` : best != null ? `BEST ${fmtTime(best)}` : m.tag;
+    btn.disabled=!unlocked;
     const tagCls = best != null ? 'mc-tag best' : 'mc-tag';
     btn.innerHTML = `<div class="mc-top"><span class="mc-code">${m.code}</span><span class="${tagCls}">${tag}</span></div><h3>${m.title}</h3><p>${m.desc}</p>`;
     btn.addEventListener('click', () => {
@@ -385,62 +401,40 @@ function updateMenuFoot(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Gates & targets
+// Landing-site navigation, not flight gates.
 // ---------------------------------------------------------------------------
-let gatePulseTime = 0;
-function clearGates(): void {
-  for (const g of runtime.gates) scene.remove(g.group);
-  runtime.gates = [];
-}
-function spawnGatesForMission(id: MissionId): void {
-  clearGates();
-  if (id === 'checkride') {
-    const grp = createGate(ALPHA_GATE_POS, ALPHA_GATE_NORMAL, 55);
-    scene.add(grp);
-    runtime.gates.push({ group: grp, pos: ALPHA_GATE_POS.clone(), label: 'GATE ALPHA', passed: false });
-  } else if (id === 'coast') {
-    let prev = new THREE.Vector3(-520, 345, 255);
-    for (const def of COAST_GATE_DEFS) {
-      const normal = def.pos.clone().sub(prev); normal.y = 0; normal.normalize();
-      const grp = createGate(def.pos, normal, 55);
-      scene.add(grp);
-      runtime.gates.push({ group: grp, pos: def.pos.clone(), label: def.label, passed: false });
-      prev = def.pos.clone();
-    }
-  }
-  refreshGateVisuals();
-}
-function refreshGateVisuals(): void {
-  for (let i = 0; i < runtime.gates.length; i++) {
-    const g = runtime.gates[i];
-    const active = !g.passed && ((runtime.id === 'checkride' && runtime.step === 2) || (runtime.id === 'coast' && runtime.step === i));
-    g.group.visible = !g.passed;
-    const ringMat = g.group.userData.ringMat as THREE.MeshBasicMaterial;
-    const innerMat = g.group.userData.innerMat as THREE.MeshBasicMaterial;
-    const beamMat = g.group.userData.beamMat as THREE.MeshBasicMaterial;
-    ringMat.color.setHex(active ? 0xffbf52 : 0x8fe7c0);
-    ringMat.opacity = active ? 0.96 : 0.3;
-    innerMat.color.setHex(active ? 0xffdc9a : 0x8fe7c0);
-    innerMat.opacity = active ? 0.34 : 0.05;
-    beamMat.color.setHex(active ? 0xffcf7a : 0x8fe7c0);
-    beamMat.opacity = active ? 0.085 : 0.022;
-    g.group.scale.setScalar(1);
+function updateLandingBeacon(t:number):void {
+  padBeacon.visible=runtime.targetKind==='pad' && runtime.targetPos!==null && (appState==='flying'||appState==='complete');
+  if(padBeacon.visible&&runtime.targetPos){
+    padBeacon.position.copy(runtime.targetPos);padBeacon.position.y-=1.5;
+    const ring=padBeacon.children[0] as THREE.Mesh;
+    (ring.material as THREE.MeshBasicMaterial).opacity=.26+.2*(.5+.5*Math.sin(t*2.6));
   }
 }
-function updateGatePulse(t: number): void {
-  for (let i = 0; i < runtime.gates.length; i++) {
-    const g = runtime.gates[i];
-    const active = !g.passed && ((runtime.id === 'checkride' && runtime.step === 2) || (runtime.id === 'coast' && runtime.step === i));
-    if (active) g.group.scale.setScalar(1 + 0.018 * Math.sin(t * 3.0));
-  }
-  padBeacon.visible = runtime.targetKind === 'pad' && (appState === 'flying' || appState === 'complete');
-  if (padBeacon.visible) {
-    const ring = padBeacon.children[0] as THREE.Mesh;
-    const m = ring.material as THREE.MeshBasicMaterial;
-    m.opacity = 0.26 + 0.2 * (0.5 + 0.5 * Math.sin(t * 2.6));
-  }
+function readFlight(): any {
+  try {
+    const f=JSON.parse(localStorage.getItem(FLIGHT_KEY)||'null');
+    if(!f || f.version!==1 || !MISSIONS.some(m=>m.id===f.id) || !Number.isFinite(f.fuel) ||
+      !Number.isFinite(f.state?.flightTime) || !Number.isInteger(f.runtime?.step) || f.runtime.step<0 || !Number.isFinite(f.controls?.throttle) || !Number.isFinite(f.controls?.nacelleTarget) ||
+      !['pos','quat','vel','omega'].every((k)=>Array.isArray(f.state[k])&&f.state[k].length===(k==='quat'?4:3)&&f.state[k].every(Number.isFinite))) return null;
+    return f;
+  }catch{return null;}
 }
-
+function saveFlight(){
+  if(appState!=='flying'&&appState!=='paused')return;
+  try{localStorage.setItem(FLIGHT_KEY,JSON.stringify({version:1,id:currentMission,fuel,controls,runtime,state:{...state,pos:state.pos.toArray(),quat:state.quat.toArray(),vel:state.vel.toArray(),omega:state.omega.toArray()}}));}catch{}
+}
+function restoreFlight(){
+  const f=readFlight();if(!f||!canFly(f.id,career))return;
+  startMission(f.id);
+  const {pos,quat,vel,omega,...scalars}=f.state;
+  Object.assign(state,scalars,{pos:new THREE.Vector3().fromArray(pos),quat:new THREE.Quaternion().fromArray(quat).normalize(),vel:new THREE.Vector3().fromArray(vel),omega:new THREE.Vector3().fromArray(omega)});
+  Object.assign(controls,{throttle:clamp(f.controls.throttle,0,1),nacelleTarget:clamp(f.controls.nacelleTarget,0,90),gearDown:!!f.controls.gearDown});
+  Object.assign(runtime,f.runtime,{targetPos:null,done:false});
+  prevTouchdownRef=state.touchdown;lastTouchdown=null;fuel=clamp(f.fuel,0,100);lastSaveAt=state.flightTime;camSnap=true;
+  updateEnv();updateTelemetry(state,env);updateMission(0);updateHudSlow();
+  saveFlight();showToast('SAVED FLIGHT RESTORED',2200);
+}
 // ---------------------------------------------------------------------------
 // Mission start / stop
 // ---------------------------------------------------------------------------
@@ -455,7 +449,6 @@ function windAt(p: THREE.Vector3, t: number, out: THREE.Vector3): THREE.Vector3 
 function startMission(id: MissionId): void {
   currentMission = id;
   runtime = blankRuntime(id);
-  clearGates();
   prevTouchdownRef = null;
   lastTouchdown = null;
   camMode = 0;
@@ -480,35 +473,20 @@ function startMission(id: MissionId): void {
   resultOverlay.classList.add('hidden');
   pauseOverlay.classList.add('hidden');
 
-  let heading = 42, speed = 0, nacelle = 90;
-  if (id === 'checkride' || id === 'free') {
-    const pos = new THREE.Vector3(PAD01_X, BASE_ELEV + GEAR_HEIGHT + 0.015, PAD01_Z);
-    state = createState(pos, 42, 0, 90, 0.1);
-    state.onGround = true; state.gearPos = 1; state.gearDown = true;
-    controls.throttle = 0.1;
-    runtime.stepCount = id === 'checkride' ? 4 : 1;
-  } else if (id === 'hover') {
-    const agl = 38;
-    const pos = new THREE.Vector3(PAD01_X, BASE_ELEV + GEAR_HEIGHT + agl, PAD01_Z);
-    const trim = hoverTrimPower(agl);
-    state = createState(pos, 42, 0, 90, trim);
-    state.onGround = false; state.gearPos = 1; state.gearDown = true;
-    controls.throttle = trim;
-    runtime.stepCount = 2;
-  } else {
-    // Coast Run: forward flight along the coast.
-    const pos = new THREE.Vector3(-520, 353, 255);
-    heading = 82; speed = 100; nacelle = 0;
-    state = createState(pos, heading, speed, 0, 0.62);
-    state.onGround = false; state.gearPos = 1; state.gearDown = true;
-    controls.throttle = 0.62;
-    controls.nacelleTarget = 0;
-    runtime.stepCount = COAST_GATE_DEFS.length;
+  fuel=100; holdAltitude=null; lastSaveAt=0;
+  const def=currentDefById(id);
+  world.setNight(!!def.night);
+  if(id==='hover'){
+    const agl=38, trim=hoverTrimPower(agl);
+    state=createState(new THREE.Vector3(PAD01_X,BASE_ELEV+GEAR_HEIGHT+agl,PAD01_Z),42,0,90,trim);
+    state.onGround=false;controls.throttle=trim;runtime.stepCount=2;
+  }else{
+    const pos=new THREE.Vector3(PAD01_X,BASE_ELEV+GEAR_HEIGHT+.015,PAD01_Z);
+    state=createState(pos,42,0,90,.1);state.onGround=true;controls.throttle=.1;
+    runtime.stepCount=def.legs.length||1;
   }
-  controls.nacelleTarget = nacelle;
-  controls.gearDown = true;
-
-  spawnGatesForMission(id);
+  state.gearPos=1;state.gearDown=true;controls.gearDown=true;controls.nacelleTarget=90;
+  $id('assistBtn').textContent='ASSIST OFF';
   updateEnv();
   updateTelemetry(state, env);
   // Snap visuals to spawn before the first frame.
@@ -534,7 +512,6 @@ function startMission(id: MissionId): void {
     showToast(id === 'hover' ? 'FEATHER THE POWER TOGGLE TO HOLD ALTITUDE' : 'HOLD + OR − TO SET POWER', 2800);
   }
   updateInputModeUI();
-  refreshGateVisuals();
   updateModeButtons();
   updateMission(0);
   updateHudSlow();
@@ -543,6 +520,7 @@ function startMission(id: MissionId): void {
 
 function returnToMenu(): void {
   appState = 'menu';
+  world.setNight(false);
   window.clearTimeout(resultTimeout);
   window.clearTimeout(toastTimeout);
   resultOverlay.classList.add('hidden');
@@ -550,8 +528,7 @@ function returnToMenu(): void {
   hudEl.classList.add('hidden');
   menuEl.classList.remove('hidden');
   hideTiltHint();
-  clearGates();
-  runtime = blankRuntime('checkride');
+  runtime = blankRuntime('supply');
   prevTouchdownRef = null;
   lastTouchdown = null;
   audio.setActive(false);
@@ -575,6 +552,8 @@ function completeMission(): void {
   const sink = runtime.landSink || (lastTouchdown ? lastTouchdown.sinkRate : 0);
   void sink;
   if (currentMission !== 'free') saveBest(currentMission, state.flightTime);
+  if(currentDefById(currentMission).legs.length){career=rewardCareer(career,currentMission,true,state.flightTime,runtime.landSink);saveCareer();}
+  clearFlight();
   audio.success();
   audio.setActive(false);
   fillResult(false);
@@ -588,6 +567,8 @@ function completeMission(): void {
 function handleCrash(): void {
   if (appState !== 'flying') return;
   appState = 'crashed';
+  if(currentDefById(currentMission).legs.length){career=rewardCareer(career,currentMission,false,state.flightTime,0);saveCareer();}
+  clearFlight();
   runtime.resultAt = state.flightTime;
   audio.crash();
   audio.setActive(false);
@@ -603,7 +584,7 @@ function handleCrash(): void {
 // Simulation step
 // ---------------------------------------------------------------------------
 function updateEnv(): void {
-  const gi = groundInfo(state.pos.x, state.pos.z);
+  const gi = groundInfo(state.pos.x, state.pos.z, state.flightTime);
   env.groundHeight = gi.height;
   env.slope = gi.slope;
   env.onPad = gi.onPad;
@@ -676,7 +657,26 @@ function simulateStep(dt: number): void {
   if (Math.abs(yawSmoothed) < 0.002) yawSmoothed = 0;
   controls.yaw = yawSmoothed;
 
+  if(holdAltitude!==null){
+    if(state.onGround||state.nacelleAngle<75||controls.nacelleTarget<75||fuel<=0||keys.has('KeyR')||keys.has('KeyF')){
+      holdAltitude=null;$id('assistBtn').textContent='ASSIST OFF';
+    }else{
+      controls.throttle=assistThrottle(hoverTrimPower(state.agl),holdAltitude,state.pos.y,state.vel.y);
+      const local=state.vel.clone().applyQuaternion(state.quat.clone().invert());
+      if(Math.abs(appRoll)<.06)controls.roll=clamp(-local.x*.085,-.4,.4);
+      if(Math.abs(appPitch)<.06)controls.pitch=clamp(local.z*.085,-.4,.4);
+    }
+  }
+  if(fuel<=0)controls.throttle=0;
+  else if(career.condition<70&&controls.throttle>.93)controls.throttle=.93;
+  const shipBefore=sitePosition('ship',state.flightTime);
+  const onShip=state.onGround&&Math.hypot(state.pos.x-shipBefore.x,state.pos.z-shipBefore.z)<SITES.ship.radius+3;
   stepPhysics(state, controls, dt, env);
+  if(onShip&&state.onGround){const shipAfter=sitePosition('ship',state.flightTime);state.pos.x+=shipAfter.x-shipBefore.x;state.pos.z+=shipAfter.z-shipBefore.z;}
+  fuel=fuelAfter(fuel,state.engine,dt);
+  if(state.onGround&&onPad01(state.pos.x,state.pos.z)&&controls.throttle<.18)fuel=Math.min(100,fuel+dt*2);
+  if(state.flightTime-lastSaveAt>=15){lastSaveAt=state.flightTime;saveFlight();}
+
 
   // Touchdown tracking
   if (state.touchdown && state.touchdown !== prevTouchdownRef) {
@@ -712,8 +712,6 @@ function onTouchdown(): void {
   } else if (runtime.id === 'hover' && runtime.step === 1) {
     if (!lt.onPad01) showToast('OFF TARGET — LIFT OFF AND LAND ON PAD 01', 2500);
     else if (sink > 600) showToast(`TOO FIRM (${Math.round(sink)} FT/MIN) — LIFT OFF AND TRY AGAIN`, 2800);
-  } else if (runtime.id === 'checkride' && runtime.step === 3) {
-    if (!lt.onPad01) showToast('OFF TARGET — RETURN TO PAD 01', 2400);
   }
   void lastSpokenTouchdown;
 }
@@ -723,12 +721,11 @@ function enterStep(step: number, toast?: string): void {
   runtime.stepEnteredAt = state.flightTime;
   runtime.stepStartDist = 0;
   runtime.condTimer = 0;
-  refreshGateVisuals();
   if (toast) { showToast(toast, 2700); audio.beep(); }
   updateHudSlow();
 }
 
-function setObjective(label: string, text: string, progress: number, targetPos: THREE.Vector3 | null, targetLabel: string, targetKind: 'gate' | 'pad' | ''): void {
+function setObjective(label: string, text: string, progress: number, targetPos: THREE.Vector3 | null, targetLabel: string, targetKind: 'pad' | ''): void {
   runtime.stepLabel = label;
   runtime.stepText = text;
   runtime.progress = clamp(progress, 0, 1);
@@ -740,39 +737,6 @@ function setObjective(label: string, text: string, progress: number, targetPos: 
 function updateMission(dt: number): void {
   const aglFt = state.agl * 3.28084;
   switch (runtime.id) {
-    case 'checkride': {
-      if (runtime.step === 0) {
-        setObjective('STEP 1 / 4', 'Lift off and climb to 500 ft AGL', aglFt / 500, null, '', '');
-        if (!state.onGround && aglFt >= 500) enterStep(1, 'TRANSITION — SET NACELLE FWD 0° AND ACCELERATE');
-      } else if (runtime.step === 1) {
-        const nacP = clamp(1 - state.nacelleAngle / 90, 0, 1);
-        const spdP = clamp(state.kias / 140, 0, 1);
-        const okNow = state.nacelleAngle <= 2.5 && state.kias >= 140;
-        runtime.condTimer = okNow ? runtime.condTimer + dt : 0;
-        setObjective('STEP 2 / 4', 'Set nacelles FWD (0°) and accelerate past 140 KIAS', (nacP + spdP) / 2, null, '', '');
-        if (runtime.condTimer >= 0.45) enterStep(2, 'GATE ALPHA — FLY THROUGH THE RING');
-      } else if (runtime.step === 2) {
-        const g = runtime.gates[0];
-        if (!g) return;
-        const dist = state.pos.distanceTo(g.pos);
-        if (runtime.stepStartDist <= 0) runtime.stepStartDist = Math.max(dist, 1);
-        setObjective('STEP 3 / 4', 'Fly through GATE ALPHA', 1 - dist / runtime.stepStartDist, g.pos, 'GATE ALPHA', 'gate');
-        if (dist < 62) {
-          g.passed = true;
-          enterStep(3, 'GATE CLEAR — RETURN TO PAD 01 AND LAND');
-        }
-      } else {
-        const distH = Math.hypot(state.pos.x - PAD01_X, state.pos.z - PAD01_Z);
-        if (runtime.stepStartDist <= 0) runtime.stepStartDist = Math.max(distH, 1);
-        setObjective('STEP 4 / 4', 'Return to PAD 01 and land softly', 1 - distH / runtime.stepStartDist, padTargetVec(), 'PAD 01', 'pad');
-        const lt = lastTouchdown;
-        if (state.onGround && lt && lt.onPad01 && lt.time >= runtime.stepEnteredAt - 0.05 && onPad01(state.pos.x, state.pos.z) && state.groundSpeed < 12 && state.nacelleAngle > 60) {
-          runtime.landSink = lt.sinkRate; runtime.landSpeed = lt.groundSpeed; runtime.landOffset = Math.hypot(lt.x - PAD01_X, lt.z - PAD01_Z);
-          completeMission();
-        }
-      }
-      break;
-    }
     case 'hover': {
       if (runtime.step === 0) {
         const padD = Math.hypot(state.pos.x - PAD01_X, state.pos.z - PAD01_Z);
@@ -805,23 +769,24 @@ function updateMission(dt: number): void {
       }
       break;
     }
-    case 'coast': {
-      const idx = clamp(runtime.step, 0, runtime.gates.length - 1);
-      const g = runtime.gates[idx];
-      if (!g) return;
-      const dist = state.pos.distanceTo(g.pos);
-      if (runtime.stepStartDist <= 0) runtime.stepStartDist = Math.max(dist, 1);
-      setObjective(`GATE ${idx + 1} / ${runtime.gates.length}`, `Fly through ${g.label}`, 1 - dist / runtime.stepStartDist, g.pos, g.label, 'gate');
-      if (dist < 62) {
-        g.passed = true;
-        runtime.gatesCleared += 1;
-        if (idx >= runtime.gates.length - 1) completeMission();
-        else enterStep(idx + 1, `${g.label} CLEAR — NEXT GATE AHEAD`);
-      }
-      break;
-    }
     default: {
-      setObjective('FREE FLIGHT', 'Explore the coast. Land on PAD 01 when ready.', 0, null, '', '');
+      const def=currentDefById(runtime.id);
+      if(!def.legs.length){setObjective('FREE FLIGHT','Explore the coast and land at any marked site.',0,null,'','');break;}
+      const leg=def.legs[runtime.step];if(!leg)return;
+      const site=SITES[leg.site], p=sitePosition(leg.site,state.flightTime);
+      const target=new THREE.Vector3(p.x,p.y+2,p.z);
+      const distance=Math.hypot(state.pos.x-p.x,state.pos.z-p.z);
+      if(runtime.stepStartDist<=0)runtime.stepStartDist=Math.max(distance,1);
+      const valid=qualifiesLanding({onGround:state.onGround,groundSpeed:state.groundSpeed,gearPos:state.gearPos,nacelleAngle:state.nacelleAngle,distance,radius:site.radius});
+      runtime.condTimer=advanceDwell(runtime.condTimer,dt,valid,leg.hold);
+      const progress=valid?.85+.15*runtime.condTimer/leg.hold:.85*clamp(1-distance/runtime.stepStartDist,0,1);
+      setObjective(`STOP ${runtime.step+1} / ${def.legs.length}`,valid?`${leg.action} · ${Math.ceil(leg.hold-runtime.condTimer)} s`:`Land and stop at ${site.label} · ${distance<1000?Math.round(distance)+' m':(distance/1000).toFixed(1)+' km'}`,progress,target,site.label,'pad');
+      if(runtime.condTimer>=leg.hold){
+        runtime.landSink=Math.max(0,lastTouchdown?.sinkRate??0);
+        runtime.landSpeed=lastTouchdown?.groundSpeed??0;runtime.landOffset=distance;
+        if(runtime.step+1>=def.legs.length){showToast(leg.done,2000);completeMission();}
+        else {enterStep(runtime.step+1,leg.done);saveFlight();}
+      }
       break;
     }
   }
@@ -850,6 +815,8 @@ function modeInfo(): { label: string; cls: string } {
 }
 
 function warningForState(): { text: string; danger: boolean } | null {
+  if(fuel<=0)return {text:'FUEL EXHAUSTED',danger:true};
+  if(fuel<15)return {text:'LOW FUEL · RETURN TO BASE',danger:false};
   if (appState !== 'flying' || state.crashed) return null;
   const aglFt = state.agl * 3.28084;
   const sinking = state.verticalSpeedFpm;
@@ -894,6 +861,7 @@ function updateHudSlow(): void {
   const modeText = state.onGround ? 'WEIGHT ON WHEELS' : `${mode.label} · ${Math.round(state.agl * 3.28084)} FT AGL`;
   $id('hudMission').textContent = currentDefById(currentMission).title;
   $id('hudPhase').textContent = state.crashed ? 'AIRFRAME LOST' : modeText;
+  $id('flightReadout').textContent=`FUEL ${Math.round(fuel)}% · ${Math.round(fps)} FPS`;
   if (appState === 'crashed' && lastPhaseText !== 'crashed') { $id('hudPhase').textContent = 'FLIGHT TERMINATED'; }
   lastPhaseText = appState;
 
@@ -984,7 +952,7 @@ function drawCompass(): void {
   const c = compassCanvas;
   const wCss = c.clientWidth, hCss = c.clientHeight;
   if (wCss < 10) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, quality==='low'?.8:quality==='high'?2:1.25);
   const bw = Math.round(wCss * dpr), bh = Math.round(hCss * dpr);
   if (c.width !== bw || c.height !== bh) { c.width = bw; c.height = bh; }
   const ctx = c.getContext('2d')!;
@@ -1043,7 +1011,7 @@ function drawCompass(): void {
 
 function drawFlightHud(): void {
   const w = window.innerWidth, h = window.innerHeight;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, quality==='low'?.8:quality==='high'?2:1.25);
   if (hudCanvas.width !== Math.round(w * dpr) || hudCanvas.height !== Math.round(h * dpr)) {
     hudCanvas.width = Math.round(w * dpr);
     hudCanvas.height = Math.round(h * dpr);
@@ -1416,25 +1384,12 @@ function fillResult(failed: boolean): void {
       ['TOP SPEED', `${Math.round(runtime.maxKias)} KIAS`],
       ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
       ['MISSION', def.title],
-      ['DISTANCE', runtime.gatesCleared > 0 ? `${runtime.gatesCleared} / ${runtime.gates.length} GATES` : `${(state.distance / 1000).toFixed(1)} km FLOWN`],
+      ['DISTANCE', `${(state.distance / 1000).toFixed(1)} km FLOWN`],
     ];
   } else {
     let score = 70;
     let subtitle = '';
-    if (currentMission === 'checkride') {
-      const sink = runtime.landSink;
-      score = 68 + clamp(20 - Math.max(0, sink - 60) * 0.035, 0, 20) + clamp(12 - Math.max(0, time - 150) * 0.07, 0, 12);
-      kicker.textContent = 'MISSION COMPLETE';
-      title.textContent = 'CHECKRIDE PASSED';
-      desc.textContent = 'You lifted off vertically, converted to forward flight, cleared Gate Alpha, and brought the Osprey home to Pad 01.';
-      subtitle = `CHECKRIDE · 4 STEPS · LANDING ${Math.round(sink)} FT/MIN`;
-      rows = [
-        ['TOUCHDOWN SINK', `${Math.round(sink)} ft/min`],
-        ['TOUCHDOWN SPEED', `${Math.round(runtime.landSpeed)} kt`],
-        ['TOP SPEED', `${Math.round(runtime.maxKias)} KIAS`],
-        ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
-      ];
-    } else if (currentMission === 'hover') {
+    if (currentMission === 'hover') {
       const sink = runtime.landSink;
       score = 66 + clamp(22 - avgOffset * 0.45, 0, 22) + clamp(12 - Math.max(0, sink - 40) * 0.04, 0, 12);
       kicker.textContent = 'MISSION COMPLETE';
@@ -1448,17 +1403,11 @@ function fillResult(failed: boolean): void {
         ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
       ];
     } else {
-      score = 68 + clamp((95 - time) * 0.9, 0, 28);
-      kicker.textContent = 'MISSION COMPLETE';
-      title.textContent = 'COAST RUN CLEAR';
-      desc.textContent = 'Three gates along the coast, flown in forward flight. Clean work with the nacelles forward.';
-      subtitle = `COAST RUN · ${runtime.gates.length} GATES CLEARED · ${Math.round(runtime.maxKias)} KIAS TOP SPEED`;
-      rows = [
-        ['GATES CLEARED', `${runtime.gates.length} / ${runtime.gates.length}`],
-        ['TOP SPEED', `${Math.round(runtime.maxKias)} KIAS`],
-        ['DISTANCE', `${(state.distance / 1000).toFixed(2)} km`],
-        ['PEAK ALTITUDE', `${Math.round(runtime.maxAltFt)} ft`],
-      ];
+      score=68+clamp(22-runtime.landSink*.025,0,22)+clamp(fuel/8,0,10);
+      kicker.textContent='CONTRACT COMPLETE';title.textContent=def.title+' COMPLETE';
+      desc.textContent='All required landings and ground transfers completed.';
+      subtitle=`+${def.reward} CR · ${def.legs.length} STOPS COMPLETE`;
+      rows=[['CREDITS EARNED',`${def.reward} CR`],['FUEL REMAINING',`${Math.round(fuel)}%`],['LAST TOUCHDOWN',`${Math.round(runtime.landSink)} ft/min`],['AIRFRAME',`${Math.round(career.condition)}%`]];
     }
     const g = gradeFromScore(score);
     gradeEl.textContent = g;
@@ -1580,6 +1529,7 @@ function bindPowerToggle(): void {
       btn.setPointerCapture(e.pointerId);
       powerHold = { pointer: e.pointerId, dir, btn };
       btn.classList.add('held');
+      holdAltitude=null; $id('assistBtn').textContent='ASSIST OFF';
       controls.throttle = clamp(controls.throttle + dir * 0.02, 0, 1);
       audio.click();
     });
@@ -1605,10 +1555,6 @@ function bindNacelleSlider(): void {
   const applyDeg = (deg: number) => {
     const d = clamp(Math.round(deg), 0, 90);
     controls.nacelleTarget = d;
-    if (appState === 'flying') {
-      state.nacelleTarget = d;
-      state.nacelleAngle = d;
-    }
     updateModeButtons();
   };
   slide.addEventListener('pointerdown', (e) => {
@@ -1652,6 +1598,7 @@ function releaseHeldControls(): void {
   setYawLatch(null);
   if (powerHold) powerHold.btn.classList.remove('held');
   powerHold = null;
+  joyPointer=null;touchRoll=0;touchPitch=0;resetJoystickVisual();
   nacellePointer = null;
   $id('nacelleSlide').classList.remove('dragging');
 }
@@ -1760,6 +1707,9 @@ function bindRudderButton(btn: HTMLElement, side: 'left' | 'right'): void {
 }
 
 function bindUI(): void {
+  const build=import.meta.env.VITE_BUILD_NUMBER||'DEV';
+  $id('menuBuild').textContent='BUILD '+build+' · FOLD-READY';
+  $id('hudBuild').textContent='BUILD '+build;
   renderMissions();
   updateLaunchLabel();
   updateInputModeUI();
@@ -1768,6 +1718,21 @@ function bindUI(): void {
   bindPowerToggle();
   bindNacelleSlider();
   bindCameraGestures();
+  $id('repairBtn').addEventListener('click',()=>{career=repairCareer(career);saveCareer();renderCareer();});
+  $id('restoreFlight').addEventListener('click',async()=>{
+    audio.init();if(inputMode==='tilt'&&!await enableTilt()){inputMode='touch';updateInputModeUI();}
+    restoreFlight();
+  });
+  $id('assistBtn').addEventListener('click',()=>{
+    if(appState!=='flying')return;
+    if(holdAltitude!==null){holdAltitude=null;$id('assistBtn').textContent='ASSIST OFF';return;}
+    if(state.onGround||state.nacelleAngle<75){showToast('ASSIST AVAILABLE IN VTOL FLIGHT',1500);return;}
+    holdAltitude=state.pos.y;$id('assistBtn').textContent='ASSIST ON';showToast('HOVER ALTITUDE ASSIST ACTIVE',1800);
+  });
+  document.querySelectorAll<HTMLButtonElement>('#pauseQuality button').forEach(b=>b.addEventListener('click',()=>{
+    quality=b.dataset.quality as Quality;applyQuality();saveOptions();updateOptionButtons();
+  }));
+  applyQuality();
 
   // Preflight steering toggle (does not request permission until launch).
   steerSelect.addEventListener('click', (e) => {
@@ -1778,7 +1743,7 @@ function bindUI(): void {
   });
 
   launchBtn.addEventListener('click', async () => {
-    if (launching || appState !== 'menu') return;
+    if (launching || appState !== 'menu' || !canFly(selectedMission,career)) return;
     launching = true;
     launchBtn.disabled = true;
     const oldLabel = launchLabel.textContent;
@@ -1793,7 +1758,7 @@ function bindUI(): void {
     launchBtn.disabled = false;
     launchLabel.textContent = oldLabel;
     camSnap = true;
-    startMission(selectedMission);
+    clearFlight();startMission(selectedMission);
     if (fallback) showToast('MOTION ACCESS UNAVAILABLE — TOUCH STICK ACTIVE', 3200);
     else if (inputMode === 'tilt') showToast('HOLD PHONE NATURALLY AND TILT TO STEER', 2400);
   });
@@ -1841,7 +1806,7 @@ function bindUI(): void {
 
   // Pause modal
   $id('resumeBtn').addEventListener('click', () => resumeFlight());
-  $id('restartBtn').addEventListener('click', () => { audio.click(); startMission(currentMission); });
+  $id('restartBtn').addEventListener('click', () => { audio.click(); clearFlight();startMission(currentMission); });
   $id('abortBtn').addEventListener('click', () => { audio.click(); returnToMenu(); });
   pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSteer button').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -1872,7 +1837,7 @@ function bindUI(): void {
   });
 
   // Result modal
-  $id('resultRetry').addEventListener('click', () => { audio.click(); startMission(currentMission); });
+  $id('resultRetry').addEventListener('click', () => { audio.click(); clearFlight();startMission(currentMission); });
   $id('resultMissions').addEventListener('click', () => { audio.click(); returnToMenu(); });
 
   // Click-away on pause overlay? Keep explicit buttons.
@@ -1891,6 +1856,7 @@ function cycleCamera(): void {
 function openPause(): void {
   if (appState !== 'flying') return;
   appState = 'paused';
+  saveFlight();
   releaseHeldControls();
   audio.setActive(false);
   audio.click();
@@ -1953,7 +1919,7 @@ function bindKeyboard(): void {
 function resize(): void {
   const w = Math.max(280, window.innerWidth);
   const h = Math.max(280, window.innerHeight);
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, quality==='low'?.8:quality==='high'?2:1.25);
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -1969,7 +1935,9 @@ function resize(): void {
 // ---------------------------------------------------------------------------
 function frame(now: number): void {
   requestAnimationFrame(frame);
-  const rawDt = Math.min(0.05, Math.max(0.0005, (now - lastFrame) / 1000));
+  const frameMs=now-lastFrame;
+  const rawDt=simFrameSeconds(frameMs);
+  if(frameMs>0)fps+=((1000/frameMs)-fps)*.07;
   lastFrame = now;
   elapsed += rawDt;
 
@@ -1997,20 +1965,20 @@ function frame(now: number): void {
   if (appState === 'flying') {
     accumulator += rawDt;
     let steps = 0;
-    while (accumulator >= FIXED_DT && steps < 5 && appState === 'flying') {
+    while (accumulator >= FIXED_DT && steps < 24 && appState === 'flying') {
       simulateStep(FIXED_DT);
       accumulator -= FIXED_DT;
       steps++;
     }
-    if (steps >= 5) accumulator = 0;
+    if (steps >= 24) accumulator = Math.min(accumulator,FIXED_DT);
   }
 
   osprey.group.position.copy(state.pos);
   osprey.group.quaternion.copy(state.quat);
   osprey.update(rawDt, poseFromState());
   updateCamera(rawDt);
-  world.update(rawDt, elapsed, camera, state.pos);
-  updateGatePulse(elapsed);
+  world.update(rawDt, elapsed, camera, state.pos,state.flightTime);
+  updateLandingBeacon(elapsed);
   renderer.render(scene, camera);
 
   hudSlowTimer += rawDt;

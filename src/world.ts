@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, lerp, smoothstep } from './physics';
+import { SITES, sitePosition, type SiteId } from './operations';
 
 export const BASE_ELEV = 18.06;
 export const PAD01_X = 0;
@@ -55,7 +56,13 @@ export function terrainHeight(x: number, z: number): number {
   const hNat = hCoast + hills + local + west;
   const d = Math.hypot(x, z * 0.98);
   const flat = 1 - smoothstep(520, 900, d);
-  return lerp(hNat, 18, flat);
+  let h = lerp(hNat, 18, flat);
+  for (const site of Object.values(SITES)) {
+    if (site.type !== 'land' && site.type !== 'island') continue;
+    const d = Math.hypot(x-site.x,z-site.z);
+    h=lerp(h,site.y-0.12,1-smoothstep(70,site.type==='island'?280:230,d));
+  }
+  return h;
 }
 
 export function terrainSlope(x: number, z: number): number {
@@ -81,7 +88,13 @@ export function isHardSurface(x: number, z: number): boolean {
   return false;
 }
 
-export function groundInfo(x: number, z: number): GroundInfo {
+export function groundInfo(x: number, z: number, seconds=0): GroundInfo {
+  for (const id of Object.keys(SITES) as SiteId[]) {
+    if (id==='base') continue;
+    const site=SITES[id], pos=sitePosition(id,seconds);
+    if (Math.abs(x-pos.x)<=site.radius+4 && Math.abs(z-pos.z)<=site.radius+4)
+      return {height:site.y,slope:0,onPad:true};
+  }
   if (isHardSurface(x, z)) return { height: BASE_ELEV, slope: 0, onPad: true };
   const height = terrainHeight(x, z);
   return { height, slope: terrainSlope(x, z), onPad: false };
@@ -294,7 +307,8 @@ export interface World {
   windsock: THREE.Group;
   sunDir: THREE.Vector3;
   focus: THREE.Vector3;
-  update(dt: number, elapsed: number, camera: THREE.Camera, focusPos: THREE.Vector3): void;
+  setNight(night:boolean):void;
+  update(dt: number, elapsed: number, camera: THREE.Camera, focusPos: THREE.Vector3, flightSeconds?:number): void;
 }
 
 export function createWorld(scene: THREE.Scene): World {
@@ -645,6 +659,40 @@ export function createWorld(scene: THREE.Scene): World {
   }
   base.add(lights);
 
+  // Visible, landable operational locations. The deck and collision share the same coordinates.
+  const siteGroups = new Map<SiteId, THREE.Group>();
+  const deckMat = new THREE.MeshStandardMaterial({color:0x666e70,roughness:.9});
+  const crateMat = new THREE.MeshStandardMaterial({color:0xa78750,roughness:.9});
+  const steelMat = new THREE.MeshStandardMaterial({color:0x4d6670,roughness:.75});
+  const lightsMat = new THREE.MeshBasicMaterial({color:0xffdf88,toneMapped:false});
+  const painted = new THREE.MeshBasicMaterial({color:0xeacb65});
+  const box=(g:THREE.Group,w:number,h:number,d:number,x:number,y:number,z:number,m:THREE.Material)=>{
+    const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);
+    mesh.position.set(x,y,z);mesh.castShadow=true;mesh.receiveShadow=true;g.add(mesh);return mesh;
+  };
+  for (const id of Object.keys(SITES) as SiteId[]) {
+    if(id==='base') continue;
+    const site=SITES[id], r=site.radius+4;
+    const g=new THREE.Group();siteGroups.set(id,g);scene.add(g);g.position.set(site.x,site.y,site.z);
+    box(g,r*2,.6,r*2,0,-.3,0,deckMat);
+    const marker=new THREE.Mesh(new THREE.CircleGeometry(site.radius,48),new THREE.MeshStandardMaterial({map:padTexture(site.label.split(' ')[0], 'LANDING ZONE'),roughness:.88,polygonOffset:true,polygonOffsetFactor:-2}));
+    marker.rotation.x=-Math.PI/2;marker.position.y=.025;g.add(marker);
+    for(const x of [-r+1,r-1])for(const z of [-r+1,r-1]) box(g,.7,.4,.7,x,.25,z,lightsMat);
+    if(site.type==='ocean'){
+      for(const x of [-r+3,r-3])for(const z of [-r+3,r-3])box(g,2.2,site.y+2,2.2,x,-site.y/2-1,z,steelMat);
+      box(g,10,5,18,r+7,-2,0,steelMat);
+      box(g,3,16,3,r+8,5,7,painted);
+    }else if(site.type==='ship'){
+      box(g,2*r+5,9,2*r+38,0,-4,-13,steelMat);
+      box(g,18,8,12,0,4,-r-12,deckMat);
+      box(g,14,3,4,0,9,-r-14,painted);
+    }else{
+      box(g,16,5,13,r+12,2.4,-6,id==='clinic'?painted:steelMat);
+      box(g,18,.6,15,r+12,5.2,-6,deckMat);
+      for(let i=0;i<3;i++) box(g,2,1.6,2,r+5,.8,7+i*3,crateMat);
+    }
+  }
+
   // ---------- Trees (instanced) ----------
   const rng = mulberry32(1337);
   const treeCount = 420;
@@ -661,7 +709,7 @@ export function createWorld(scene: THREE.Scene): World {
     const z = -1000 + (rng() - 0.35) * 6500;
     const h = terrainHeight(x, z);
     if (h < 14 || h > 240) continue;
-    if (Math.hypot(x, z) < 590) continue;
+    if (Math.hypot(x, z) < 590 || Object.values(SITES).some(s=>Math.hypot(x-s.x,z-s.z)<105)) continue;
     if (terrainSlope(x, z) > 0.32) continue;
     const sc = 0.75 + rng() * 1.15;
     const rot = rng() * Math.PI * 2;
@@ -708,7 +756,18 @@ export function createWorld(scene: THREE.Scene): World {
 
   return {
     scene, sun, sky, ocean, clouds, windsock, sunDir, focus,
-    update(dt, elapsed, camera, focusPos) {
+    setNight(night) {
+      sun.intensity=night?.6:3.1; hemi.intensity=night?.6:1.25; fill.intensity=night?.26:.45;
+      skyMat.uniforms.uHorizon.value.setHex(night?0x263949:0xd9d6c8);
+      skyMat.uniforms.uMid.value.setHex(night?0x132748:0x7fa8cf);
+      skyMat.uniforms.uZenith.value.setHex(night?0x060f25:0x25528c);
+      skyMat.uniforms.uSunCol.value.setHex(night?0x52647b:0xffd49a);
+      oceanMat.uniforms.uFogCol.value.setHex(night?0x24364c:0xc7cdd0);
+      oceanMat.uniforms.uSky.value.setHex(night?0x253955:0x88abc8);
+      (scene.fog as THREE.FogExp2).color.setHex(night?0x253348:0xb8c8d2);
+    },
+    update(dt, elapsed, camera, focusPos, flightSeconds=0) {
+      for(const [id,g] of siteGroups){const p=sitePosition(id,flightSeconds);g.position.set(p.x,p.y,p.z);}
       (ocean.material as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
       sky.position.copy(camera.position);
       // Keep the shadow frustum and sky centered around the action.
@@ -720,40 +779,6 @@ export function createWorld(scene: THREE.Scene): World {
       windsock.rotation.y = Math.sin(elapsed * 0.35) * 0.12;
     },
   };
-}
-
-export function createGate(position: THREE.Vector3, normal: THREE.Vector3, radius = 55): THREE.Group {
-  const g = new THREE.Group();
-  g.position.copy(position);
-  const look = position.clone().add(normal);
-  g.lookAt(look); // Torus lies in XY, normal +Z; align +Z with route direction.
-
-  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffbf52, transparent: true, opacity: 0.95, toneMapped: false });
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, 2.3, 10, 72), ringMat);
-  g.add(ring);
-  const innerMat = new THREE.MeshBasicMaterial({ color: 0xffdc9a, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
-  const inner = new THREE.Mesh(new THREE.TorusGeometry(radius, 4.5, 8, 72), innerMat);
-  g.add(inner);
-  // Four corner brackets make the gate readable against bright sky.
-  const tickMat = new THREE.MeshBasicMaterial({ color: 0x1b2424, toneMapped: false });
-  for (let i = 0; i < 4; i++) {
-    const t = new THREE.Mesh(new THREE.BoxGeometry(16, 3.2, 3.2), tickMat);
-    const a = Math.PI / 4 + i * Math.PI / 2;
-    t.position.set(Math.cos(a) * (radius + 8), Math.sin(a) * (radius + 8), 0);
-    t.rotation.z = a + Math.PI / 2;
-    g.add(t);
-  }
-  // Faint light column so the gate can be spotted from far away.
-  const beamMat = new THREE.MeshBasicMaterial({ color: 0xffcf7a, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, fog: false });
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.22, radius * 0.3, 380, 10, 1, true), beamMat);
-  beam.position.set(0, 160, 0);
-  g.add(beam);
-  g.userData.ring = ring;
-  g.userData.inner = inner;
-  g.userData.ringMat = ringMat;
-  g.userData.innerMat = innerMat;
-  g.userData.beamMat = beamMat;
-  return g;
 }
 
 export function createPadBeacon(scene: THREE.Scene): THREE.Group {

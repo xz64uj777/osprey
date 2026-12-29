@@ -475,3 +475,16 @@ h1 { margin: 0; text-transform: uppercase; font-weight: 800; line-height: 0.8; l
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.001s !important; transition-duration: 0.001s !important; }
 }
+
+/* Operations career and compact Fold layout. */
+.career-row {display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 0 7px;font:600 9px var(--mono);color:var(--hud);}
+.career-button {font:600 12px var(--sans);padding:5px 8px;background:rgba(134,247,193,.12);border:1px solid rgba(134,247,193,.4);color:var(--hud);min-height:32px;}
+.career-button:disabled,.mission-card:disabled {opacity:.52;cursor:default;}
+#restoreFlight {margin-top:7px;}
+.flight-readout {font:600 8px var(--mono);color:var(--amber);margin-top:2px;white-space:nowrap;}
+.assist-button {background:rgba(13,23,22,.92);border:1px solid rgba(134,247,193,.45);font:700 12px var(--sans);padding:5px;color:var(--hud);pointer-events:auto;min-height:32px;touch-action:manipulation;}
+.mission-grid {max-height: min(44vh, 380px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;}
+.mission-card {min-height:77px;padding-bottom:13px;touch-action:pan-y;}
+.mission-card h3 {font-size:clamp(17px,2.4vw,24px);}
+.mission-card p {font-size:clamp(12px,1.5vw,14px);}
+@media(max-width:390px){.flight-readout {font-size:7px;}.career-row{font-size:8px;}.mission-grid{max-height:42vh;}}

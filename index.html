@@ -21,7 +21,7 @@
           <div class="menu-main">
             <header class="brand-row">
               <div class="brand-left"><span class="brand-sq">V22</span><span>TILTROTOR FLIGHT SIM</span></div>
-              <div class="brand-right">MOBILE BUILD · <span>FOLD-READY</span></div>
+              <div class="brand-right"><span id="menuBuild">BUILD DEV · FOLD-READY</span></div>
             </header>
             <div class="hero">
               <div class="eyebrow"><i></i> BELL BOEING · AIRFRAME 166482</div>
@@ -37,8 +37,10 @@
           </div>
 
           <div class="menu-panel">
-            <div class="section-label"><span>SELECT FLIGHT</span><span class="label-right">01 — 04</span></div>
+            <div class="section-label"><span>SELECT FLIGHT</span><span class="label-right">06 CONTRACTS + PRACTICE</span></div>
+            <div class="career-row"><span id="careerStats"></span><button id="repairBtn" class="career-button" type="button">SERVICE</button></div>
             <div class="mission-grid" id="missionGrid"></div>
+            <button id="restoreFlight" class="career-button hidden" type="button">CONTINUE SAVED FLIGHT</button>
 
             <div class="steer-block">
               <div class="steer-head">
@@ -53,7 +55,7 @@
 
             <button id="launchBtn" class="launch-btn" type="button">
               <span class="launch-index">START</span>
-              <span class="launch-label" id="launchLabel">LAUNCH CHECKRIDE</span>
+              <span class="launch-label" id="launchLabel">LAUNCH COASTAL SUPPLY</span>
               <span class="launch-arrow">→</span>
             </button>
             <div class="launch-hint" id="launchHint">Allow motion access if asked. Hold the phone naturally and tilt to steer. To re-center in flight, tap ZERO TILT on the tilt panel.</div>
@@ -68,8 +70,9 @@
           <div class="top-left">
             <div class="logo-mark">V22</div>
             <div class="top-titles">
-              <div class="top-mission" id="hudMission">CHECKRIDE</div>
+              <div class="top-mission" id="hudMission">COASTAL SUPPLY</div>
               <div class="top-sub" id="hudPhase">PAD 01 · READY</div>
+              <div class="flight-readout"><span id="hudBuild">BUILD DEV</span> · <span id="flightReadout">FUEL 100% · 60 FPS</span></div>
             </div>
           </div>
           <div class="top-actions">
@@ -104,15 +107,15 @@
         </div>
         <div class="hud-side right">
           <div class="flight-mode" id="flightMode">HOVER</div>
-          <div class="mini-stat wind"><span>WIND</span><b id="windValue">250°/03</b></div>
+          <div class="mini-stat wind"><span>WIND</span><b id="windValue">250°/03</b></div><button id="assistBtn" class="assist-button" type="button">ASSIST OFF</button>
         </div>
 
         <div id="warning" class="warning hidden"></div>
         <div id="toast" class="toast hidden"></div>
 
         <div class="objective" id="objective">
-          <div class="obj-top"><span id="objStep">STEP 1 / 4</span><span id="objTimer">00:00</span></div>
-          <div class="obj-text" id="objText">Lift off and climb to 500 ft AGL</div>
+          <div class="obj-top"><span id="objStep">STOP 1 / 2</span><span id="objTimer">00:00</span></div>
+          <div class="obj-text" id="objText">Land at the coastal depot</div>
           <div class="obj-progress"><i id="objBar"></i></div>
         </div>
 
@@ -204,6 +207,14 @@
               </div>
             </div>
             <div class="setting setting-wide">
+              <label>GRAPHICS QUALITY</label>
+              <div class="segmented small three" id="pauseQuality">
+                <button type="button" data-quality="low">LOW</button>
+                <button type="button" data-quality="standard" class="active">STD</button>
+                <button type="button" data-quality="high">HIGH</button>
+              </div>
+            </div>
+            <div class="setting setting-wide">
               <label>TILT CALIBRATION</label>
               <button id="pauseZero" class="cal-btn" type="button">ZERO TILT — SET NEUTRAL</button>
             </div>
@@ -216,9 +227,9 @@
           <div class="cheat">
             <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Tap the left edge bar to yaw left, the right edge bar to yaw right. Tap the same bar again to stop. One speed. If the tilt drifts, tap ZERO TILT on the tilt panel.</div>
             <div><b>POWER</b> Hold + or − to add or cut power. The toggle returns to center when you let go. Hover needs about 76% power in free air.</div>
-            <div><b>NACELLES</b> Drag the nacelle bar left or right to move by hand between VTOL 90° and FWD 0°, or tap a preset (auto conversion about 11 seconds).</div>
+            <div><b>NACELLES</b> Drag the nacelle bar left or right to set the gradual tilt target between VTOL 90° and FWD 0°, or tap a preset (auto conversion about 11 seconds).</div>
             <div><b>CAMERA</b> Tap CAM to cycle CHASE, COCKPIT, WIDE, ORBIT and TOP. In ORBIT, drag the open view to look around. Double-tap the open view to re-center the camera.</div>
-            <div><b>OPTIONS</b> Pause (II) holds steering, tilt and nacelle sensitivity, and ZERO TILT calibration. All options are saved for your next visit.</div>
+            <div><b>OPTIONS</b> Pause (II) holds steering, tilt and nacelle sensitivity, and ZERO TILT calibration. Graphics quality is saved too. ASSIST holds game altitude during VTOL; manual power or conversion cancels it. Your flight saves automatically every 15 seconds and when paused.</div>
           </div>
         </div>
       </section>
@@ -227,11 +238,11 @@
       <section id="resultOverlay" class="modal hidden">
         <div class="modal-card result-card">
           <div class="modal-kicker" id="resultKicker">MISSION COMPLETE</div>
-          <h2 id="resultTitle">CHECKRIDE PASSED</h2>
+          <h2 id="resultTitle">CONTRACT COMPLETE</h2>
           <p id="resultDesc"></p>
           <div class="result-grade">
             <div class="grade" id="resultGrade">A</div>
-            <div class="result-meta"><span id="resultMetaTop">FLIGHT TIME</span><b id="resultTime">00:00</b><span id="resultMetaSub">CHECKRIDE · 4 STEPS</span></div>
+            <div class="result-meta"><span id="resultMetaTop">FLIGHT TIME</span><b id="resultTime">00:00</b><span id="resultMetaSub">CONTRACT COMPLETE</span></div>
           </div>
           <div class="result-stats" id="resultStats"></div>
           <div class="modal-actions">

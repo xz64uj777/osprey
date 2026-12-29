@@ -14,7 +14,7 @@ The workflow runs `npm ci`, builds with `npm run build -- --base=/osprey/`, and 
 
 ## Play
 
-Needs Node.js 18 or newer.
+Needs Node.js 24 or newer (including the built-in test runner).
 
 ```bash
 npm install
@@ -37,8 +37,8 @@ The built files go in `dist/`.
 - **Tilt** your phone to roll and pitch. Tilt is the default mode. If the tilt drifts, tap **ZERO TILT** on the tilt panel to set the current hold as neutral.
 - If tilt is not available, use the **touch stick** on the left. Tap **USE TILT** to switch back.
 - **Power** is a self-centering toggle: hold **+** or **−** to add or cut thrust. When you let go, the toggle returns to center.
-- **Nacelles**: drag the nacelle bar left or right to move by hand between **FWD 0°** and **VTOL 90°**. You can also tap the **FWD**, **CONV** and **VTOL** presets for an automatic conversion.
-- **Yaw** is a self-centering toggle too: hold **◀ YAW** or **YAW ▶** to turn. When you let go, the toggle returns to center.
+- **Nacelles**: drag the nacelle bar left or right to set the gradual tilt target between **FWD 0°** and **VTOL 90°**. You can also tap the **FWD**, **CONV** and **VTOL** presets for an automatic conversion.
+- **Yaw**: tap the left or right edge bar to turn; tap the same bar again to stop.
 - **Camera**: tap **CAM** (or press **C**) to cycle **CHASE**, **COCKPIT**, **WIDE**, **ORBIT** and **TOP**. In **ORBIT**, drag the open view to look around the aircraft. Double-tap the open view to re-center the camera in any view.
 - **Gear** is in the top bar.
 
@@ -55,17 +55,24 @@ The game saves the steering mode, both sensitivities and the tilt neutral point 
 
 Keyboard keys work on a desktop for testing: arrow keys or WASD to steer, Q/E for yaw, R/F for power, 1-3 for nacelle presets, T to re-center tilt, G for gear, C for camera.
 
-## Missions
+## Operations
+- **Coastal Supply:** deliver crates at the depot, return to base.
+- **Field Medevac:** collect a patient at the clinic and transfer at base.
+- **Offshore Shift:** land on a sea platform, exchange crew, return.
+- **Ridge Evacuation:** pick up hikers at a ridge outpost, transfer at clinic.
+- **Island Lifeline:** night supply run and return.
+- **Vessel Recovery:** land on the moving research vessel, transport patient to clinic.
+- Hover Practice and Free Flight remain available.
 
-- **CHECKRIDE** — climb out, move the nacelles forward, pass Gate Alpha, then land on Pad 01.
-- **HOVER TRIAL** — hold a stable hover over Pad 01, then touch down gently.
-- **COAST RUN** — fly the nacelles forward and pass three gates.
-- **FREE FLIGHT** — fly with no limits.
+Contracts require a settled landing within the marked landing site, followed by a timed ground transfer. Earn credits, unlock sites through earlier contracts, maintain the airframe, monitor fuel and refuel at base while parked at low power. Fuel and wear use game rules. Continue an interrupted flight from the mission menu; the simulator saves every 15 seconds and on pause. Optional VTOL assist maintains altitude and damps drift; manual power or conversion cancels it. Pause for graphics quality; FPS and fuel are shown in the HUD.
+
+Run `npm test` for automated operation-rule checks, and `npm run build` for the type check and production bundle.
 
 ## Project files
 
 - `index.html` — menu and HUD markup
-- `src/main.ts` — game flow, missions, HUD, input, cameras
+- `src/main.ts` — game flow, HUD, input, cameras
+- `src/operations.ts` — contract definitions, landing validation, economy, fuel and assist helpers
 - `src/physics.ts` — flight model
 - `src/aircraft.ts` — V-22 model
 - `src/world.ts` — terrain, pads, gates
