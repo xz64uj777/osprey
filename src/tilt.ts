@@ -8,6 +8,11 @@
 
 export type TiltSensitivity = 'low' | 'standard' | 'high';
 
+// Neutral hold pose saved by the player. Angles are in screen axes, so the
+// screen angle is stored with them and a saved pose only applies when the
+// screen is in the same orientation.
+export interface TiltNeutralPoint { roll: number; pitch: number; angle: number; }
+
 // Degrees of physical tilt needed for full deflection.
 const SENS_DEG: Record<TiltSensitivity, number> = { low: 30, standard: 22, high: 15 };
 const DEADZONE = 0.06;
@@ -31,6 +36,7 @@ export class TiltController {
   rawRoll = 0;
   rawForward = 0;
   onSignalChange?: (ok: boolean) => void;
+  onNeutralCaptured?: (neutral: TiltNeutralPoint) => void;
   private baseRollDeg = 0;
   private basePitchDeg = 0;
   private lastSignal = 0;
@@ -59,6 +65,7 @@ export class TiltController {
       this.baseRollDeg = rollDeg;
       this.basePitchDeg = pitchDeg;
       this.calibrated = true;
+      this.onNeutralCaptured?.({ roll: rollDeg, pitch: pitchDeg, angle: wrapDeg(this.currentScreenAngle()) });
     }
     const dRoll = wrapDeg(rollDeg - this.baseRollDeg);
     const dFwd = wrapDeg(pitchDeg - this.basePitchDeg);
@@ -128,6 +135,18 @@ export class TiltController {
   zero(): void {
     this.calibrated = false;
     this.rawRoll = 0; this.rawForward = 0;
+  }
+
+  // Apply a saved neutral pose. Returns false if it was saved for a different
+  // screen orientation; the next sample then sets a fresh neutral.
+  restoreNeutral(n: TiltNeutralPoint): boolean {
+    if (!Number.isFinite(n.roll) || !Number.isFinite(n.pitch) || !Number.isFinite(n.angle)) return false;
+    if (Math.abs(wrapDeg(this.currentScreenAngle() - n.angle)) > 1) return false;
+    this.baseRollDeg = n.roll;
+    this.basePitchDeg = n.pitch;
+    this.calibrated = true;
+    this.rawRoll = 0; this.rawForward = 0;
+    return true;
   }
 
   update(dt: number): void {

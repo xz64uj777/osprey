@@ -258,6 +258,14 @@ h1 { margin: 0; text-transform: uppercase; font-weight: 800; line-height: 0.8; l
 .tilt-cross.v { top: 14%; bottom: 14%; left: 50%; width: 1px; }
 .tilt-dot { position: absolute; left: 50%; top: 50%; width: 17px; height: 17px; margin: -8.5px; border-radius: 50%; background: var(--amber); border: 2px solid #fff3df; box-shadow: 0 0 12px rgba(255,180,74,0.65); will-change: transform; }
 .tilt-dot.off { background: #6f8177; border-color: #b9c8bf; box-shadow: none; }
+.tilt-zero {
+  flex: 0 0 auto; min-height: 24px; padding: 0 10px; margin-top: 1px;
+  background: rgba(134,247,193,0.08); border: 1px solid rgba(134,247,193,0.36); color: var(--hud);
+  font-family: var(--mono); font-size: 8px; font-weight: 600; letter-spacing: 0.07em; line-height: 1;
+  clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px);
+  touch-action: manipulation; white-space: nowrap;
+}
+.tilt-zero:active, .tilt-zero.done { background: var(--hud); color: #07110d; }
 .joy-wrap { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
 .joystick { position: relative; width: 112px; height: 112px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 50% 45%, rgba(134,247,193,0.12), rgba(7,12,14,0.6) 65%, rgba(5,9,11,0.9)); border: 1px solid rgba(189,223,204,0.28); box-shadow: inset 0 0 18px rgba(0,0,0,0.55); touch-action: none; }
 .joy-ring { position: absolute; inset: 26px; border-radius: 50%; border: 1px dashed rgba(255,180,74,0.32); pointer-events: none; }
@@ -335,6 +343,7 @@ h1 { margin: 0; text-transform: uppercase; font-weight: 800; line-height: 0.8; l
   :root { --deck-h: 154px; }
   .panel { padding: 6px 7px 6px; }
   .tilt-pad { width: 72px; height: 72px; flex-basis: 72px; }
+  .tilt-zero { min-height: 21px; font-size: 7px; padding: 0 8px; }
   .tilt-pad::before { inset: 9px; }
   .tilt-ring { inset: 19px; }
   .preset { padding: 3px 2px; }
@@ -361,6 +370,7 @@ h1 { margin: 0; text-transform: uppercase; font-weight: 800; line-height: 0.8; l
   .preset b { font-size: 14px; }
   .step-btn { width: 30px; }
   .tilt-pad { width: 74px; height: 74px; flex-basis: 74px; }
+  .tilt-zero { font-size: 7px; padding: 0 6px; }
   .spec-strip { grid-template-columns: 1fr 1fr; row-gap: 7px; }
   .spec-strip > div:nth-child(3) { padding-left: 0; border-left: 0; }
   .brand-row { font-size: 7.5px; letter-spacing: 0.08em; gap: 6px; }

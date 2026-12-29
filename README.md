@@ -34,7 +34,7 @@ The built files go in `dist/`.
 
 ## How to fly
 
-- **Tilt** your phone to roll and pitch. Tilt is the default mode.
+- **Tilt** your phone to roll and pitch. Tilt is the default mode. If the tilt drifts, tap **ZERO TILT** on the tilt panel to set the current hold as neutral.
 - If tilt is not available, use the **touch stick** on the left. Tap **USE TILT** to switch back.
 - **Power** is a self-centering toggle: hold **+** or **−** to add or cut thrust. When you let go, the toggle returns to center.
 - **Nacelles**: drag the nacelle bar left or right to move by hand between **FWD 0°** and **VTOL 90°**. You can also tap the **FWD**, **CONV** and **VTOL** presets for an automatic conversion.
@@ -49,7 +49,9 @@ Tap **II** to pause and open the options. Here you can change:
 - **Steering** — tilt or touch stick.
 - **Tilt sensitivity** — low, standard or high.
 - **Nacelle sensitivity** — low, standard or high. This sets how far a drag on the nacelle bar moves the nacelles. At **STD**, one full bar width of drag sweeps 0–90°.
-- **Tilt calibration** — tap **ZERO TILT** to set the current hold position as neutral.
+- **Tilt calibration** — tap **ZERO TILT** to set the current hold position as neutral. You can also do this in flight with the **ZERO TILT** button on the tilt panel.
+
+The game saves the steering mode, both sensitivities and the tilt neutral point on your device. They load again on your next visit.
 
 Keyboard keys work on a desktop for testing: arrow keys or WASD to steer, Q/E for yaw, R/F for power, 1-3 for nacelle presets, T to re-center tilt, G for gear, C for camera.
 
