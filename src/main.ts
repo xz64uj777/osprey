@@ -219,7 +219,7 @@ let state: FlightState = createState(showcasePos, 42, 0, 90, 0.1);
 let appRoll = 0, appPitch = 0, yawSmoothed = 0;
 let touchRoll = 0, touchPitch = 0;
 const keys = new Set<string>();
-const yawButtons = { left: new Set<number>(), right: new Set<number>() };
+let yawLatch: 'left' | 'right' | null = null;
 
 // touch-down tracking
 let prevTouchdownRef: TouchdownInfo | null = null;
@@ -625,8 +625,8 @@ function kbdPitch(): number {
 }
 function kbdYaw(): number {
   let v = 0;
-  v += yawButtons.right.size > 0 ? 1 : 0;
-  v -= yawButtons.left.size > 0 ? 1 : 0;
+  if (yawLatch === 'right') v += 1;
+  if (yawLatch === 'left') v -= 1;
   if (keys.has('KeyE')) v += 1;
   if (keys.has('KeyQ')) v -= 1;
   return clamp(v, -1, 1);
@@ -1637,11 +1637,19 @@ function bindNacelleSlider(): void {
   slide.addEventListener('lostpointercapture', end);
 }
 
+function setYawLatch(side: 'left' | 'right' | null): void {
+  yawLatch = side;
+  const left = $id('yawLeft');
+  const right = $id('yawRight');
+  left.classList.toggle('on', side === 'left');
+  right.classList.toggle('on', side === 'right');
+  left.setAttribute('aria-pressed', side === 'left' ? 'true' : 'false');
+  right.setAttribute('aria-pressed', side === 'right' ? 'true' : 'false');
+}
+
 function releaseHeldControls(): void {
   keys.clear();
-  yawButtons.left.clear(); yawButtons.right.clear();
-  $id('yawLeft').classList.remove('held');
-  $id('yawRight').classList.remove('held');
+  setYawLatch(null);
   if (powerHold) powerHold.btn.classList.remove('held');
   powerHold = null;
   nacellePointer = null;
@@ -1744,20 +1752,11 @@ function bindCameraGestures(): void {
 // UI bindings
 // ---------------------------------------------------------------------------
 function bindRudderButton(btn: HTMLElement, side: 'left' | 'right'): void {
-  const set = yawButtons[side];
-  btn.addEventListener('pointerdown', (e) => {
+  btn.addEventListener('click', () => {
     if (appState !== 'flying') return;
-    e.preventDefault();
-    btn.setPointerCapture(e.pointerId);
-    set.add(e.pointerId);
-    btn.classList.add('held');
+    audio.click();
+    setYawLatch(yawLatch === side ? null : side);
   });
-  const end = (e: PointerEvent) => {
-    if (set.delete(e.pointerId)) btn.classList.toggle('held', set.size > 0);
-  };
-  btn.addEventListener('pointerup', end);
-  btn.addEventListener('pointercancel', end);
-  btn.addEventListener('lostpointercapture', end);
 }
 
 function bindUI(): void {

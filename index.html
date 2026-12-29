@@ -116,6 +116,12 @@
           <div class="obj-progress"><i id="objBar"></i></div>
         </div>
 
+        <button class="yaw-edge left" id="yawLeft" type="button" aria-pressed="false" aria-label="Yaw left">
+          <span>YAW</span><b>L</b>
+        </button>
+        <button class="yaw-edge right" id="yawRight" type="button" aria-pressed="false" aria-label="Yaw right">
+          <span>YAW</span><b>R</b>
+        </button>
         <div class="deck" id="deck">
           <div class="panel steer-panel">
             <div class="panel-head"><span id="steerTitle">TILT CONTROL</span><span class="panel-tag" id="steerState">LIVE</span></div>
@@ -146,11 +152,7 @@
               <button class="preset" data-nacelle="45" type="button"><b>CONV</b><small>45°</small></button>
               <button class="preset active" data-nacelle="90" type="button"><b>VTOL</b><small>90°</small></button>
             </div>
-            <div class="rudder-row">
-              <button class="rudder-btn" id="yawLeft" type="button">◀ YAW</button>
-              <div class="nacelle-status" id="nacelleStatus">HOVER</div>
-              <button class="rudder-btn" id="yawRight" type="button">YAW ▶</button>
-            </div>
+            <div class="nacelle-status" id="nacelleStatus">HOVER</div>
           </div>
 
           <div class="panel power-panel">
@@ -212,7 +214,7 @@
             <button id="abortBtn" class="btn-ghost" type="button">MISSIONS</button>
           </div>
           <div class="cheat">
-            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Hold ◀ YAW or YAW ▶ to turn; the toggle returns to center when you let go. If the tilt drifts, tap ZERO TILT on the tilt panel.</div>
+            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Tap the left edge bar to yaw left, the right edge bar to yaw right. Tap the same bar again to stop. One speed. If the tilt drifts, tap ZERO TILT on the tilt panel.</div>
             <div><b>POWER</b> Hold + or − to add or cut power. The toggle returns to center when you let go. Hover needs about 76% power in free air.</div>
             <div><b>NACELLES</b> Drag the nacelle bar left or right to move by hand between VTOL 90° and FWD 0°, or tap a preset (auto conversion about 11 seconds).</div>
             <div><b>CAMERA</b> Tap CAM to cycle CHASE, COCKPIT, WIDE, ORBIT and TOP. In ORBIT, drag the open view to look around. Double-tap the open view to re-center the camera.</div>
