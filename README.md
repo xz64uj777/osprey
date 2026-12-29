@@ -37,9 +37,10 @@ The built files go in `dist/`.
 - **Tilt** your phone to roll and pitch. Tilt is the default mode.
 - If tilt is not available, use the **touch stick** on the left. Tap **USE TILT** to switch back.
 - **Power** is a self-centering toggle: hold **+** or **−** to add or cut thrust. When you let go, the toggle returns to center.
-- **Nacelles**: drag the nacelle bar to move by hand between **VTOL 90°** and **FWD 0°**. You can also tap the **FWD**, **CONV** and **VTOL** presets for an automatic conversion.
+- **Nacelles**: drag the nacelle bar left or right to move by hand between **FWD 0°** and **VTOL 90°**. You can also tap the **FWD**, **CONV** and **VTOL** presets for an automatic conversion.
 - **Yaw** is a self-centering toggle too: hold **◀ YAW** or **YAW ▶** to turn. When you let go, the toggle returns to center.
-- **Gear** and **camera** buttons are in the top bar.
+- **Camera**: tap **CAM** (or press **C**) to cycle **CHASE**, **COCKPIT**, **WIDE**, **ORBIT** and **TOP**. In **ORBIT**, drag the open view to look around the aircraft. Double-tap the open view to re-center the camera in any view.
+- **Gear** is in the top bar.
 
 ## Options (pause menu)
 
@@ -47,6 +48,7 @@ Tap **II** to pause and open the options. Here you can change:
 
 - **Steering** — tilt or touch stick.
 - **Tilt sensitivity** — low, standard or high.
+- **Nacelle sensitivity** — low, standard or high. This sets how far a drag on the nacelle bar moves the nacelles. At **STD**, one full bar width of drag sweeps 0–90°.
 - **Tilt calibration** — tap **ZERO TILT** to set the current hold position as neutral.
 
 Keyboard keys work on a desktop for testing: arrow keys or WASD to steer, Q/E for yaw, R/F for power, 1-3 for nacelle presets, T to re-center tilt, G for gear, C for camera.

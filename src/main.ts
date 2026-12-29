@@ -53,6 +53,7 @@ const steerTitle = $id('steerTitle');
 type MissionId = 'checkride' | 'hover' | 'coast' | 'free';
 type InputMode = 'tilt' | 'touch';
 type AppState = 'menu' | 'flying' | 'paused' | 'complete' | 'crashed';
+type NacelleSensitivity = 'low' | 'standard' | 'high';
 
 interface MissionDef { id: MissionId; code: string; tag: string; title: string; desc: string; }
 
@@ -140,7 +141,16 @@ let appState: AppState = 'menu';
 let selectedMission: MissionId = 'checkride';
 let currentMission: MissionId = 'checkride';
 let inputMode: InputMode = 'tilt';
+const CAM_NAMES = ['CHASE', 'COCKPIT', 'WIDE', 'ORBIT', 'TOP'] as const;
+const CAM_COCKPIT = 1, CAM_ORBIT = 3, CAM_TOP = 4;
 let camMode = 0;
+// Orbit view angles (radians). 0 yaw = directly behind the aircraft.
+const ORBIT_ELEV_DEF = 0.24, ORBIT_ELEV_MIN = -0.12, ORBIT_ELEV_MAX = 1.35;
+let orbitYaw = 0;
+let orbitElev = ORBIT_ELEV_DEF;
+const NACELLE_SENS_GAIN: Record<NacelleSensitivity, number> = { low: 0.5, standard: 1, high: 2 };
+const NACELLE_SENS_NAME: Record<NacelleSensitivity, string> = { low: 'LOW', standard: 'STANDARD', high: 'HIGH' };
+let nacelleSensitivity: NacelleSensitivity = 'standard';
 let launching = false;
 let elapsed = 0;
 let lastFrame = performance.now();
@@ -386,7 +396,8 @@ function startMission(id: MissionId): void {
   prevTouchdownRef = null;
   lastTouchdown = null;
   camMode = 0;
-  camLabel.textContent = 'CHASE';
+  camLabel.textContent = CAM_NAMES[0];
+  orbitYaw = 0; orbitElev = ORBIT_ELEV_DEF;
   camSnap = true;
   controls.gearDown = true;
   controls.nacelleTarget = 90;
@@ -1210,7 +1221,7 @@ function updateCamera(dt: number): void {
   if (appState === 'menu') { updateMenuCamera(dt); return; }
   const aspect = camera.aspect;
   const q = state.quat;
-  if (camMode === 1) {
+  if (camMode === CAM_COCKPIT) {
     _v1.set(0, 0.62, -5.72).applyQuaternion(q).add(state.pos);
     camera.position.copy(_v1);
     camera.quaternion.copy(q);
@@ -1230,24 +1241,45 @@ function updateCamera(dt: number): void {
   // Pull the camera back and slightly up when the proprotors swing forward,
   // otherwise the two vertical rotor discs fill the screen from behind.
   const nacFwd = clamp(1 - state.nacelleAngle / 68, 0, 1);
-  let offX: number, offY: number, offZ: number, lookX: number, lookY: number, lookZ: number, fovBase: number, smooth: number, upBlend: number;
-  if (camMode === 0) {
-    offX = 0.9 * nacFwd;
-    offY = 2.9 + 0.75 * pf + 1.2 * nacFwd;
-    offZ = 17.2 * (0.82 + 0.52 * pf) * (1 + 0.4 * nacFwd);
-    lookX = 0; lookY = 0.9; lookZ = -3.0 - 2.2 * nacFwd;
+  if (camMode === CAM_TOP) {
+    // Overhead map-style view. The nose points up on screen.
+    const fwd = _v1.set(0, 0, -1).applyQuaternion(q);
+    const fh = Math.hypot(fwd.x, fwd.z) || 1;
+    const h = (portrait ? 92 : 64) * (1 + 0.12 * nacFwd);
+    camera.position.set(state.pos.x, state.pos.y + h, state.pos.z);
+    camera.up.set(fwd.x / fh, 0, fwd.z / fh);
+    _v2.copy(state.pos);
+    camera.lookAt(_v2);
+    camera.fov = portrait ? 58 : 48;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    camSnap = true; // snap cleanly when switching back to a chase view
+    return;
+  }
+  let fovBase: number, smooth: number, upBlend: number;
+  if (camMode === CAM_ORBIT) {
+    // Free-look orbit around the aircraft, aligned to its heading.
+    // Drag to turn; double-tap to re-center behind the aircraft.
+    const fwd = _v2.set(0, 0, -1).applyQuaternion(q);
+    const yaw = Math.atan2(fwd.x, -fwd.z);
+    const a = yaw + orbitYaw;
+    const dist = (portrait ? 24 : 18.5) * (1 + 0.3 * nacFwd) + 1.6 * pf;
+    const ce = Math.cos(orbitElev), se = Math.sin(orbitElev);
+    _v1.set(-Math.sin(a) * dist * ce, se * dist + 1.1, Math.cos(a) * dist * ce).add(state.pos);
+    _v2.set(0, 0.9, 0).add(state.pos);
+    fovBase = portrait ? 68 : 56;
+    smooth = 7.5; upBlend = 0;
+  } else if (camMode === 0) {
+    _v1.set(0.9 * nacFwd, 2.9 + 0.75 * pf + 1.2 * nacFwd, 17.2 * (0.82 + 0.52 * pf) * (1 + 0.4 * nacFwd)).applyQuaternion(q).add(state.pos);
+    _v2.set(0, 0.9, -3.0 - 2.2 * nacFwd).applyQuaternion(q).add(state.pos);
     fovBase = portrait ? 70 : 57;
     smooth = 6.0; upBlend = 0.32;
   } else {
-    offX = 4.2 + 2.2 * nacFwd;
-    offY = 6.8 + 1.4 * pf + 1.3 * nacFwd;
-    offZ = 29.0 * (0.82 + 0.56 * pf) * (1 + 0.24 * nacFwd);
-    lookX = 0; lookY = 0.4; lookZ = -1.0 - 1.5 * nacFwd;
+    _v1.set(4.2 + 2.2 * nacFwd, 6.8 + 1.4 * pf + 1.3 * nacFwd, 29.0 * (0.82 + 0.56 * pf) * (1 + 0.24 * nacFwd)).applyQuaternion(q).add(state.pos);
+    _v2.set(0, 0.4, -1.0 - 1.5 * nacFwd).applyQuaternion(q).add(state.pos);
     fovBase = portrait ? 60 : 51;
     smooth = 3.6; upBlend = 0.18;
   }
-  _v1.set(offX, offY, offZ).applyQuaternion(q).add(state.pos);
-  _v2.set(lookX, lookY, lookZ).applyQuaternion(q).add(state.pos);
   const acUp = _tmpUp.set(0, 1, 0).applyQuaternion(q);
   const desiredUp = _tmpUp2.set(0, 1, 0).lerp(acUp, upBlend).normalize();
   if (camSnap) {
@@ -1504,14 +1536,15 @@ function bindPowerToggle(): void {
 function bindNacelleSlider(): void {
   const slide = $id('nacelleSlide');
   const track = $id('nacelleTrack');
-  const apply = (e: PointerEvent) => {
-    const r = track.getBoundingClientRect();
-    const f = clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 1);
-    const deg = Math.round(f * 90);
-    controls.nacelleTarget = deg;
+  // Relative drag: the angle changes by the finger travel times the sensitivity
+  // gain. At STANDARD, one full track width of travel sweeps 0-90 degrees.
+  let dragX = 0, dragDeg = 90, dragWidth = 1;
+  const applyDeg = (deg: number) => {
+    const d = clamp(Math.round(deg), 0, 90);
+    controls.nacelleTarget = d;
     if (appState === 'flying') {
-      state.nacelleTarget = deg;
-      state.nacelleAngle = deg;
+      state.nacelleTarget = d;
+      state.nacelleAngle = d;
     }
     updateModeButtons();
   };
@@ -1521,12 +1554,15 @@ function bindNacelleSlider(): void {
     nacellePointer = e.pointerId;
     slide.setPointerCapture(e.pointerId);
     slide.classList.add('dragging');
-    apply(e);
+    dragX = e.clientX;
+    dragDeg = controls.nacelleTarget;
+    dragWidth = Math.max(1, track.getBoundingClientRect().width);
   });
   slide.addEventListener('pointermove', (e) => {
     if (nacellePointer !== e.pointerId) return;
     e.preventDefault();
-    apply(e);
+    const gain = NACELLE_SENS_GAIN[nacelleSensitivity];
+    applyDeg(dragDeg + ((e.clientX - dragX) / dragWidth) * 90 * gain);
   });
   const end = (e: PointerEvent) => {
     if (nacellePointer !== e.pointerId) return;
@@ -1553,6 +1589,75 @@ function zeroTilt(): void {
   tilt.zero();
   noSignalSince = performance.now();
   updateHudFast();
+}
+
+function recenterCamera(fromTap = false): void {
+  orbitYaw = 0;
+  orbitElev = ORBIT_ELEV_DEF;
+  camSnap = true;
+  if (fromTap) audio.click();
+  showToast('CAMERA RE-CENTERED', 1200);
+}
+
+// Drag on the open view to look around in ORBIT, double-tap the open view to
+// re-center the camera in any view. Taps on HUD controls are ignored.
+function bindCameraGestures(): void {
+  const UI_BLOCK = '.top-actions, .deck, .modal, .menu, .tilt-hint, button';
+  const blocked = (t: EventTarget | null) => t instanceof Element && !!t.closest(UI_BLOCK);
+  const TAP_MS = 330, TAP_PX = 36, MOVE_PX = 12;
+  let tapPointer: number | null = null, tapX = 0, tapY = 0;
+  let lastTapAt = -1, lastTapX = 0, lastTapY = 0;
+  let orbitPointer: number | null = null, orbitX = 0, orbitY = 0;
+
+  window.addEventListener('pointerdown', (e) => {
+    if (appState !== 'flying' || !e.isPrimary) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (blocked(e.target)) { lastTapAt = -1; tapPointer = null; orbitPointer = null; return; }
+    const now = performance.now();
+    const isDouble = lastTapAt > 0 && now - lastTapAt < TAP_MS &&
+      Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < TAP_PX;
+    lastTapAt = -1;
+    if (isDouble) {
+      tapPointer = null;
+      recenterCamera(true);
+      // Keep following the finger so a drag that starts on the second tap still works.
+      if (camMode === CAM_ORBIT) {
+        e.preventDefault();
+        orbitPointer = e.pointerId; orbitX = e.clientX; orbitY = e.clientY;
+      } else orbitPointer = null;
+      return;
+    }
+    tapPointer = e.pointerId; tapX = e.clientX; tapY = e.clientY;
+    if (camMode === CAM_ORBIT) {
+      e.preventDefault();
+      orbitPointer = e.pointerId; orbitX = e.clientX; orbitY = e.clientY;
+    }
+  }, { passive: false });
+
+  window.addEventListener('pointermove', (e) => {
+    if (tapPointer === e.pointerId && Math.hypot(e.clientX - tapX, e.clientY - tapY) > MOVE_PX) {
+      tapPointer = null; // this is a drag, not a tap
+    }
+    if (orbitPointer !== e.pointerId) return;
+    const dx = e.clientX - orbitX, dy = e.clientY - orbitY;
+    orbitX = e.clientX; orbitY = e.clientY;
+    orbitYaw -= dx * 0.0075;
+    orbitElev = clamp(orbitElev + dy * 0.005, ORBIT_ELEV_MIN, ORBIT_ELEV_MAX);
+    e.preventDefault();
+  }, { passive: false });
+
+  window.addEventListener('pointerup', (e) => {
+    if (tapPointer === e.pointerId) {
+      lastTapAt = performance.now(); lastTapX = e.clientX; lastTapY = e.clientY;
+      tapPointer = null;
+    }
+    if (orbitPointer === e.pointerId) orbitPointer = null;
+  });
+  window.addEventListener('pointercancel', (e) => {
+    if (tapPointer === e.pointerId) tapPointer = null;
+    if (orbitPointer === e.pointerId) orbitPointer = null;
+    lastTapAt = -1;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,6 +1687,7 @@ function bindUI(): void {
   bindJoystick();
   bindPowerToggle();
   bindNacelleSlider();
+  bindCameraGestures();
 
   // Preflight steering toggle (does not request permission until launch).
   steerSelect.addEventListener('click', (e) => {
@@ -1673,6 +1779,14 @@ function bindUI(): void {
       audio.click();
     });
   });
+  pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseNacSens button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      nacelleSensitivity = btn.dataset.nacsens as NacelleSensitivity;
+      pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseNacSens button').forEach(b => b.classList.toggle('active', b === btn));
+      pendingResumeToast = `NACELLE SENSITIVITY — ${NACELLE_SENS_NAME[nacelleSensitivity]}`;
+      audio.click();
+    });
+  });
 
   // Result modal
   $id('resultRetry').addEventListener('click', () => { audio.click(); startMission(currentMission); });
@@ -1683,11 +1797,12 @@ function bindUI(): void {
 
 function cycleCamera(): void {
   if (appState !== 'flying') return;
-  camMode = (camMode + 1) % 3;
-  camLabel.textContent = camMode === 0 ? 'CHASE' : camMode === 1 ? 'COCKPIT' : 'WIDE';
+  camMode = (camMode + 1) % CAM_NAMES.length;
+  camLabel.textContent = CAM_NAMES[camMode];
   camSnap = true;
   audio.click();
-  showToast(camMode === 0 ? 'CAMERA — CHASE' : camMode === 1 ? 'CAMERA — COCKPIT' : 'CAMERA — WIDE', 1400);
+  if (camMode === CAM_ORBIT) showToast('CAMERA — ORBIT · DRAG TO LOOK · DOUBLE-TAP TO RE-CENTER', 2400);
+  else showToast(`CAMERA — ${CAM_NAMES[camMode]}`, 1400);
 }
 
 function openPause(): void {
@@ -1874,8 +1989,10 @@ requestAnimationFrame((t) => { lastFrame = t; frame(t); });
   get runtime() { return runtime; },
   get inputMode() { return inputMode; },
   get camMode() { return camMode; },
+  get orbit() { return { yaw: orbitYaw, elev: orbitElev }; },
+  get nacelleSensitivity() { return nacelleSensitivity; },
   tilt, audio,
-  startMission, returnToMenu, openPause, resumeFlight,
+  startMission, returnToMenu, openPause, resumeFlight, cycleCamera, recenterCamera,
   setThrottle: (v: number) => { controls.throttle = clamp(v, 0, 1); },
   setNacelle: (v: number) => { controls.nacelleTarget = clamp(v, 0, 90); updateModeButtons(); },
   teleport: (x: number, y: number, z: number, headingDeg: number, speed: number, nacelle = 0) => {
