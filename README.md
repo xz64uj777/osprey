@@ -4,6 +4,14 @@ A mobile flight simulator of the V-22 Osprey tiltrotor. Tilt your phone to steer
 
 Built for a folding phone: it fits both the narrow cover screen and the wide inner screen.
 
+**Play online:** https://xz64uj777.github.io/osprey/
+
+## Deploy
+
+Every push to `main` builds the game and deploys it to GitHub Pages with GitHub Actions (`.github/workflows/deploy.yml`). You can also start the workflow by hand from the Actions tab.
+
+The workflow runs `npm ci`, builds with `npm run build -- --base=/osprey/`, and publishes `dist/`. The live site uses HTTPS, so tilt controls work on a phone.
+
 ## Play
 
 Needs Node.js 18 or newer.
