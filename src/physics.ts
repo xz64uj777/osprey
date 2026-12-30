@@ -195,7 +195,10 @@ export function stepPhysics(s: FlightState, c: Controls, dt: number, env: SimEnv
   const tStatic = STATIC_THRUST * Math.pow(sigma, 0.75) * (1 - 0.18 * clamp(axial / 40, 0, 1));
   const pAvail = MAX_POWER_W * Math.pow(sigma, 0.85);
   const tMax = Math.min(tStatic, pAvail / Math.max(axial, 24));
-  const aglNow = s.pos.y - GEAR_HEIGHT - env.groundHeight;
+  // The terrain height under water is the seabed; the playable surface is sea level.
+  const overWater = env.groundHeight < 0 && !env.onPad;
+  const surfaceHeight = overWater ? 0 : env.groundHeight;
+  const aglNow = s.pos.y - GEAR_HEIGHT - surfaceHeight;
   const groundEffect = aglNow < 32 && sinN > 0.3 ? 1 + 0.14 * Math.exp(-Math.max(0, aglNow) / 7.5) * sinN * sinN : 1;
   const thrust = tMax * s.engine * groundEffect;
 
@@ -305,18 +308,21 @@ export function stepPhysics(s: FlightState, c: Controls, dt: number, env: SimEnv
   s.pos.addScaledVector(s.vel, dt);
 
   // ---------- Ground interaction ----------
-  const gh = env.groundHeight;
+  const gh = surfaceHeight;
   const floorY = gh + (s.gearDown || s.gearPos > 0.5 ? GEAR_HEIGHT : 1.35);
   let touched = false;
-  if (!s.onGround) {
-    // Water ditching check (sea surface at y = 0).
-    if (gh < 0.4 && s.pos.y < 1.3 && s.pos.y > gh - 1) {
+  if (overWater) {
+    // No wheel support over water, even in the shallow coastal strip.
+    s.onGround = false;
+    if (s.pos.y <= floorY + 0.015) {
       crash(s, 'Ditched in the sea');
       return;
     }
+  }
+  if (!s.onGround) {
     if (s.pos.y <= floorY + 0.015) {
       const vSink = -s.vel.y;
-      const vRef = Math.max(0, _vB.length());
+      const vRef = Math.hypot(s.vel.x, s.vel.z);
       const rollNow = Math.atan2(-_r.y, _u.y);
       if (s.gearPos < 0.7) {
         crash(s, 'Landing gear was not down');
@@ -410,13 +416,13 @@ export function stepPhysics(s: FlightState, c: Controls, dt: number, env: SimEnv
   s.stall = st;
   s.alpha = alpha;
   s.beta = beta;
-  s.agl = Math.max(0, s.pos.y - GEAR_HEIGHT - env.groundHeight);
+  s.agl = Math.max(0, s.pos.y - GEAR_HEIGHT - (env.groundHeight < 0 && !env.onPad ? 0 : env.groundHeight));
   s.mslFt = s.pos.y * 3.28084;
   s.torquePct = clamp(s.engine * 100, 0, 100);
   s.rotorRpm = 99 + s.engine * 1.5;
   // Load factor: net non-gravity force along world up, divided by weight.
   // Level flight and a steady hover read about 1.0; parked aircraft read 1.0.
-  const vertForce = _forceB.dot(_u);
+  const vertForce = _forceW.y + MASS * G;
   s.gLoad = s.onGround ? 1 : clamp(vertForce / (MASS * G), -1, 5);
   s.nacelleMoving = s.nacelleMoving;
   void touched;
@@ -442,7 +448,7 @@ export function updateTelemetry(s: FlightState, env: SimEnv): void {
   s.roll = Math.atan2(-_r.y, _u.y);
   s.tas = V;
   s.kias = V * Math.sqrt(rho / RHO0) * 1.94384;
-  s.agl = Math.max(0, s.pos.y - GEAR_HEIGHT - env.groundHeight);
+  s.agl = Math.max(0, s.pos.y - GEAR_HEIGHT - (env.groundHeight < 0 && !env.onPad ? 0 : env.groundHeight));
   s.mslFt = s.pos.y * 3.28084;
   s.verticalSpeedFpm = s.vel.y * 196.85;
   s.groundSpeed = Math.hypot(s.vel.x, s.vel.z) * 1.94384;
