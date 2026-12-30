@@ -416,8 +416,7 @@ export function stepPhysics(s: FlightState, c: Controls, dt: number, env: SimEnv
   s.stall = st;
   s.alpha = alpha;
   s.beta = beta;
-  s.agl = Math.max(0, s.pos.y - GEAR_HEIGHT - (env.groundHeight < 0 && !env.onPad ? 0 : env.groundHeight));
-  s.mslFt = s.pos.y * 3.28084;
+  updateAltitude(s,env);
   s.torquePct = clamp(s.engine * 100, 0, 100);
   s.rotorRpm = 99 + s.engine * 1.5;
   // Load factor: net non-gravity force along world up, divided by weight.
@@ -436,6 +435,13 @@ function crash(s: FlightState, reason: string): void {
   s.vel.multiplyScalar(0.15);
 }
 
+/** Clearance from the landing-gear reference, and sea-level altitude separately. */
+export function updateAltitude(s:FlightState,env:Pick<SimEnv,'groundHeight'|'onPad'>):void {
+  const surface=env.groundHeight<0&&!env.onPad?0:env.groundHeight;
+  s.agl=Math.max(0,s.pos.y-GEAR_HEIGHT-surface);
+  s.mslFt=s.pos.y*3.28084;
+}
+
 export function updateTelemetry(s: FlightState, env: SimEnv): void {
   _vB.copy(s.vel).sub(env.wind).applyQuaternion(_tmpQ.copy(s.quat).invert());
   const V = _vB.length();
@@ -448,8 +454,7 @@ export function updateTelemetry(s: FlightState, env: SimEnv): void {
   s.roll = Math.atan2(-_r.y, _u.y);
   s.tas = V;
   s.kias = V * Math.sqrt(rho / RHO0) * 1.94384;
-  s.agl = Math.max(0, s.pos.y - GEAR_HEIGHT - (env.groundHeight < 0 && !env.onPad ? 0 : env.groundHeight));
-  s.mslFt = s.pos.y * 3.28084;
+  updateAltitude(s,env);
   s.verticalSpeedFpm = s.vel.y * 196.85;
   s.groundSpeed = Math.hypot(s.vel.x, s.vel.z) * 1.94384;
 }

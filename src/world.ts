@@ -7,6 +7,16 @@ export const PAD01_X = 0;
 export const PAD01_Z = 0;
 export const PAD01_RADIUS = 17;
 
+// The renderer and collision query the very same triangular heightfield.
+export const TERRAIN_SIZE = 15000;
+export const TERRAIN_CENTER_Z = -1800;
+export const TERRAIN_SEGMENTS = 200;
+export const TERRAIN_STEP = TERRAIN_SIZE / TERRAIN_SEGMENTS;
+const TERRAIN_MIN_X = -TERRAIN_SIZE / 2;
+const TERRAIN_MIN_Z = TERRAIN_CENTER_Z - TERRAIN_SIZE / 2;
+const terrainVertices = new Float32Array((TERRAIN_SEGMENTS + 1) ** 2);
+terrainVertices.fill(NaN);
+
 function hash2(ix: number, iz: number): number {
   let h = Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -60,16 +70,37 @@ export function terrainHeight(x: number, z: number): number {
   for (const site of Object.values(SITES)) {
     if (site.type !== 'land' && site.type !== 'island') continue;
     const d = Math.hypot(x-site.x,z-site.z);
-    h=lerp(h,site.y-0.12,1-smoothstep(70,site.type==='island'?280:230,d));
+    // Keep the four vertices of every triangle under the square pad below its deck.
+    const flatRadius = Math.SQRT2 * (site.radius + 4 + TERRAIN_STEP);
+    h=lerp(h,site.y-0.12,1-smoothstep(flatRadius,site.type==='island'?280:230,d));
   }
   return h;
 }
 
+function terrainVertexHeight(ix:number, iz:number):number {
+  const index=iz*(TERRAIN_SEGMENTS+1)+ix;
+  let h=terrainVertices[index];
+  if(Number.isNaN(h)){
+    h=Math.fround(terrainHeight(TERRAIN_MIN_X+ix*TERRAIN_STEP,TERRAIN_MIN_Z+iz*TERRAIN_STEP));
+    terrainVertices[index]=h;
+  }
+  return h;
+}
+
+/** Same triangle split as THREE.PlaneGeometry; no raycasting in the hot path. */
+export function terrainSurface(x:number,z:number):{height:number;slope:number}{
+  const gx=(x-TERRAIN_MIN_X)/TERRAIN_STEP, gz=(z-TERRAIN_MIN_Z)/TERRAIN_STEP;
+  if(gx<0||gz<0||gx>TERRAIN_SEGMENTS||gz>TERRAIN_SEGMENTS)return {height:-1,slope:0};
+  const ix=Math.min(TERRAIN_SEGMENTS-1,Math.floor(gx)), iz=Math.min(TERRAIN_SEGMENTS-1,Math.floor(gz));
+  const u=gx-ix,v=gz-iz;
+  const a=terrainVertexHeight(ix,iz), b=terrainVertexHeight(ix,iz+1);
+  const c=terrainVertexHeight(ix+1,iz+1), d=terrainVertexHeight(ix+1,iz);
+  if(u+v<=1)return {height:a+(d-a)*u+(b-a)*v,slope:Math.hypot(d-a,b-a)/TERRAIN_STEP};
+  return {height:c+(b-c)*(1-u)+(d-c)*(1-v),slope:Math.hypot(c-b,c-d)/TERRAIN_STEP};
+}
+
 export function terrainSlope(x: number, z: number): number {
-  const d = 14;
-  const dx = (terrainHeight(x + d, z) - terrainHeight(x - d, z)) / (2 * d);
-  const dz = (terrainHeight(x, z + d) - terrainHeight(x, z - d)) / (2 * d);
-  return Math.hypot(dx, dz);
+  return terrainSurface(x,z).slope;
 }
 
 export interface GroundInfo {
@@ -96,8 +127,7 @@ export function groundInfo(x: number, z: number, seconds=0): GroundInfo {
       return {height:site.y,slope:0,onPad:true};
   }
   if (isHardSurface(x, z)) return { height: BASE_ELEV, slope: 0, onPad: true };
-  const height = terrainHeight(x, z);
-  return { height, slope: terrainSlope(x, z), onPad: false };
+  return {...terrainSurface(x,z),onPad:false};
 }
 
 export function onPad01(x: number, z: number): boolean {
@@ -436,9 +466,9 @@ export function createWorld(scene: THREE.Scene): World {
   scene.add(ocean);
 
   // ---------- Terrain ----------
-  const terrainSizeX = 15000, terrainSizeZ = 15000;
-  const terrainCenterZ = -1800;
-  const seg = 200;
+  const terrainSizeX = TERRAIN_SIZE, terrainSizeZ = TERRAIN_SIZE;
+  const terrainCenterZ = TERRAIN_CENTER_Z;
+  const seg = TERRAIN_SEGMENTS;
   const terrainGeo = new THREE.PlaneGeometry(terrainSizeX, terrainSizeZ, seg, seg);
   terrainGeo.rotateX(-Math.PI / 2);
   const pos = terrainGeo.attributes.position as THREE.BufferAttribute;
@@ -454,7 +484,7 @@ export function createWorld(scene: THREE.Scene): World {
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i) + terrainCenterZ;
-    const h = terrainHeight(x, z);
+    const h = terrainVertexHeight(i%(seg+1),Math.floor(i/(seg+1)));
     pos.setZ(i, z);
     pos.setY(i, h);
     // colours
@@ -707,7 +737,7 @@ export function createWorld(scene: THREE.Scene): World {
     tries++;
     const x = (rng() - 0.5) * 9000 - 400;
     const z = -1000 + (rng() - 0.35) * 6500;
-    const h = terrainHeight(x, z);
+    const h = terrainSurface(x,z).height;
     if (h < 14 || h > 240) continue;
     if (Math.hypot(x, z) < 590 || Object.values(SITES).some(s=>Math.hypot(x-s.x,z-s.z)<105)) continue;
     if (terrainSlope(x, z) > 0.32) continue;
@@ -731,7 +761,7 @@ export function createWorld(scene: THREE.Scene): World {
     const ang = rng() * Math.PI * 2, rad = 270 + rng() * 420;
     const x = Math.cos(ang) * rad, z = Math.sin(ang) * rad;
     if (isHardSurface(x, z)) continue;
-    const h = terrainHeight(x, z);
+    const h = terrainSurface(x,z).height;
     if (h < 3) continue;
     const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.2 + rng() * 2.2, 0), rockMat);
     rock.position.set(x, h + 0.2, z); rock.scale.y = 0.55 + rng() * 0.3; rock.rotation.set(rng() * 3, rng() * 3, 0);

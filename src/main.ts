@@ -14,7 +14,7 @@ import {
   PAD01_X, PAD01_Z, PAD01_RADIUS, onPad01,
 } from './world';
 import {
-  FlightState, Controls, SimEnv, TouchdownInfo, createState, stepPhysics, updateTelemetry,
+  FlightState, Controls, SimEnv, TouchdownInfo, createState, stepPhysics, updateTelemetry, updateAltitude,
   GEAR_HEIGHT, hoverTrimPower, clamp, lerp, rad, MASS, G, WING_AREA, RHO0,
 } from './physics';
 import { TiltController, TiltSensitivity, TiltNeutralPoint } from './tilt';
@@ -459,8 +459,16 @@ function restoreFlight(){
   orbitYaw=Number.isFinite(f.orbitYaw)?f.orbitYaw:0;
   orbitElev=Number.isFinite(f.orbitElev)?clamp(f.orbitElev,ORBIT_ELEV_MIN,ORBIT_ELEV_MAX):ORBIT_ELEV_DEF;
   camSnap=true;
+  updateEnv();
+  // Older saves used continuous terrain instead of the visible triangles.
+  // Keep parked saves parked and prevent a low airborne save spawning in the ground.
+  if(env.groundHeight>=0 || env.onPad){
+    const floor=env.groundHeight+(state.gearDown||state.gearPos>.5?GEAR_HEIGHT:1.35);
+    if(state.onGround){state.pos.y=floor;state.vel.y=0;}
+    else if(state.pos.y<floor){state.pos.y=floor+Math.max(1,Number.isFinite(state.agl)?state.agl:1);}
+  }
   osprey.group.position.copy(state.pos);osprey.group.quaternion.copy(state.quat);
-  updateEnv();updateTelemetry(state,env);updateMission(0);updateModeButtons();updateHudSlow();updateHudFast();
+  updateTelemetry(state,env);updateMission(0);updateModeButtons();updateHudSlow();updateHudFast();
   saveFlight();showToast('SAVED FLIGHT RESTORED',2200);
 }
 // ---------------------------------------------------------------------------
@@ -708,6 +716,11 @@ function simulateStep(dt: number): void {
   const onShip=state.onGround&&Math.hypot(state.pos.x-shipBefore.x,state.pos.z-shipBefore.z)<SITES.ship.radius+3;
   stepPhysics(state, controls, dt, env);
   if(onShip&&state.onGround){const shipAfter=sitePosition('ship',state.flightTime);state.pos.x+=shipAfter.x-shipBefore.x;state.pos.z+=shipAfter.z-shipBefore.z;}
+  // Refresh clearance at the actual resulting position, not the previous tick's.
+  if(!state.crashed){
+    const surface=groundInfo(state.pos.x,state.pos.z,state.flightTime);
+    updateAltitude(state,{groundHeight:surface.height,onPad:surface.onPad});
+  }
   fuel=fuelAfter(fuel,state.engine,dt);
   if(state.onGround&&onPad01(state.pos.x,state.pos.z)&&controls.throttle<.18)fuel=Math.min(100,fuel+dt*2);
   if(state.flightTime-lastSaveAt>=AUTOSAVE_SECONDS){lastSaveAt=state.flightTime;saveFlight();}
@@ -885,8 +898,8 @@ function updateHudSlow(): void {
   const mode = modeInfo();
   $id('spdValue').textContent = String(Math.round(state.kias));
   $id('spdSub').textContent = `GS ${Math.round(state.groundSpeed)} kt`;
-  $id('altValue').textContent = String(Math.round(state.mslFt));
-  $id('altSub').textContent = `AGL ${Math.max(0, Math.round(state.agl * 3.28084))} ft`;
+  $id('altValue').textContent = String(Math.max(0,Math.round(state.agl * 3.28084)));
+  $id('altSub').textContent = `MSL ${Math.round(state.mslFt)} ft`;
   $id('vsValue').textContent = `${state.verticalSpeedFpm > 0 ? '+' : ''}${Math.round(state.verticalSpeedFpm / 10) * 10}`;
   $id('aoaValue').textContent = `${(state.aoa * 180 / Math.PI).toFixed(1)}°`;
   $id('gValue').textContent = state.gLoad.toFixed(1);
