@@ -38,7 +38,7 @@ The built files go in `dist/`.
 - If tilt is not available, use the **touch stick** on the left. Tap **USE TILT** to switch back.
 - **Power** is a self-centering toggle: slide the vertical lever up or down to add or cut thrust. Release the lever to return it to center while retaining the selected thrust. The adjacent meter displays actual commanded power.
 - **Nacelles**: drag the nacelle bar left or right to set the gradual tilt target between **FWD 0°** and **VTOL 90°**. You can also tap the **FWD**, **CONV** and **VTOL** presets for an automatic conversion.
-- **Yaw**: tap the left or right edge bar to turn; tap the same bar again to stop.
+- **Yaw**: hold the compact left or right button to turn; release to stop yaw input.
 - **Camera**: tap **CAM** (or press **C**) to cycle **CHASE**, **COCKPIT**, **WIDE**, **ORBIT** and **TOP**. In **ORBIT**, drag the open view to look around the aircraft. Double-tap the open view to re-center the camera in any view.
 - **Gear** is in the top bar.
 

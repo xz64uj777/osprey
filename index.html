@@ -119,22 +119,16 @@
           <div class="obj-progress"><i id="objBar"></i></div>
         </div>
 
-        <button class="yaw-edge left" id="yawLeft" type="button" aria-pressed="false" aria-label="Yaw left">
+        <button class="yaw-edge left" id="yawLeft" type="button" aria-label="Hold to yaw left">
           <span>YAW</span><b>L</b>
         </button>
-        <button class="yaw-edge right" id="yawRight" type="button" aria-pressed="false" aria-label="Yaw right">
+        <button class="yaw-edge right" id="yawRight" type="button" aria-label="Hold to yaw right">
           <span>YAW</span><b>R</b>
         </button>
-        <div class="deck" id="deck">
-          <div class="panel steer-panel">
-            <div class="panel-head"><span id="steerTitle">TILT CONTROL</span><span class="panel-tag" id="steerState">LIVE</span></div>
-            <div class="tilt-wrap" id="tiltWrap">
-              <div class="tilt-pad" id="tiltPad">
-                <div class="tilt-ring"></div><div class="tilt-cross h"></div><div class="tilt-cross v"></div>
-                <div class="tilt-dot" id="tiltDot"></div>
-              </div>
-            </div>
-            <div class="joy-wrap hidden" id="joyWrap">
+        <div class="deck tilt-mode" id="deck">
+          <div class="panel steer-panel hidden" id="steerPanel">
+            <div class="panel-head"><span>TOUCH STICK</span><span class="panel-tag">MANUAL</span></div>
+            <div class="joy-wrap" id="joyWrap">
               <div class="joystick" id="joystick"><div class="joy-ring"></div><div class="joy-knob" id="joyKnob"></div></div>
             </div>
           </div>
@@ -232,7 +226,7 @@
             <button id="abortBtn" class="btn-ghost" type="button">MISSIONS</button>
           </div>
           <div class="cheat">
-            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Tap the left edge bar to yaw left, the right edge bar to yaw right. Tap the same bar again to stop. One speed. If the tilt drifts, pause and calibrate under Options.</div>
+            <div><b>TILT</b> Roll = left / right tilt. Pitch = tilt top forward / back. Hold the left or right yaw button to turn; release it to stop yaw input. If the tilt drifts, pause and calibrate under Options.</div>
             <div><b>POWER</b> Slide the lever up or down to add or cut power. Release it to center the lever; the selected power stays set. Hover needs about 76% power in free air.</div>
             <div><b>NACELLES</b> Drag the nacelle bar left or right to set the gradual tilt target between VTOL 90° and FWD 0°, or tap a preset (auto conversion about 11 seconds).</div>
             <div><b>CAMERA</b> Tap CAM to cycle CHASE, COCKPIT, WIDE, ORBIT and TOP. In ORBIT, drag the open view to look around. Double-tap the open view to re-center the camera.</div>

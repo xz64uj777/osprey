@@ -19,6 +19,7 @@ import {
 } from './physics';
 import { TiltController, TiltSensitivity, TiltNeutralPoint } from './tilt';
 import { SimAudio } from './audio';
+import { bindHeldButton } from './held-button';
 import { normalizeSensitivity, sensitivityGain, toggleDirection, stepThrottle, type ToggleDirection, type Sensitivity } from './power-toggle';
 import { MISSIONS, SITES, sitePosition, qualifiesLanding, advanceDwell, fuelAfter, rewardCareer, repairCareer, repairCost, canFly, EMPTY_CAREER, simFrameSeconds, assistThrottle, type MissionId, type MissionDef, type Career } from './operations';
 
@@ -46,9 +47,8 @@ const warningEl = $id('warning');
 const rotateNote = $id('rotateNote');
 const menuFoot = document.querySelector<HTMLElement>('.menu-foot')!;
 const camLabel = $id('camLabel');
-const tiltWrap = $id('tiltWrap');
-const joyWrap = $id('joyWrap');
-const steerTitle = $id('steerTitle');
+const steerPanel = $id('steerPanel');
+const deck = $id('deck');
 
 // ---------------------------------------------------------------------------
 // Mission metadata
@@ -238,7 +238,9 @@ let state: FlightState = createState(showcasePos, 42, 0, 90, 0.1);
 let appRoll = 0, appPitch = 0, yawSmoothed = 0;
 let touchRoll = 0, touchPitch = 0;
 const keys = new Set<string>();
-let yawLatch: 'left' | 'right' | null = null;
+const yawHeld = {left: false, right: false};
+let resetYawLeft = () => {};
+let resetYawRight = () => {};
 
 // touch-down tracking
 let prevTouchdownRef: TouchdownInfo | null = null;
@@ -326,9 +328,8 @@ function updateInputModeUI(): void {
   pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSteer button').forEach(b => b.classList.toggle('active', b.dataset.mode === inputMode));
   steerNote.textContent = inputMode === 'tilt' ? 'Tilt your phone like the yoke' : 'Drag the on-screen stick';
   launchHint.textContent = inputMode === 'tilt' ? TILT_MENU_HINT : STICK_MENU_HINT;
-  tiltWrap.classList.toggle('hidden', inputMode !== 'tilt');
-  joyWrap.classList.toggle('hidden', inputMode !== 'touch');
-  steerTitle.textContent = inputMode === 'tilt' ? 'TILT CONTROL' : 'TOUCH STICK';
+  steerPanel.classList.toggle('hidden', inputMode !== 'touch');
+  deck.classList.toggle('tilt-mode', inputMode === 'tilt');
   if (inputMode === 'touch') { touchRoll = 0; touchPitch = 0; resetJoystickVisual(); }
 }
 
@@ -529,6 +530,7 @@ function startMission(id: MissionId): void {
 
 function returnToMenu(): void {
   appState = 'menu';
+  releaseHeldControls();
   world.setNight(false);
   window.clearTimeout(resultTimeout);
   window.clearTimeout(toastTimeout);
@@ -558,6 +560,7 @@ function completeMission(): void {
   runtime.done = true;
   runtime.resultAt = state.flightTime;
   appState = 'complete';
+  releaseHeldControls();
   const sink = runtime.landSink || (lastTouchdown ? lastTouchdown.sinkRate : 0);
   void sink;
   if (currentMission !== 'free') saveBest(currentMission, state.flightTime);
@@ -576,6 +579,7 @@ function completeMission(): void {
 function handleCrash(): void {
   if (appState !== 'flying') return;
   appState = 'crashed';
+  releaseHeldControls();
   if(currentDefById(currentMission).legs.length){career=rewardCareer(career,currentMission,false,state.flightTime,0);saveCareer();}
   clearFlight();
   runtime.resultAt = state.flightTime;
@@ -615,8 +619,8 @@ function kbdPitch(): number {
 }
 function kbdYaw(): number {
   let v = 0;
-  if (yawLatch === 'right') v += 1;
-  if (yawLatch === 'left') v -= 1;
+  if (yawHeld.right) v += 1;
+  if (yawHeld.left) v -= 1;
   if (keys.has('KeyE')) v += 1;
   if (keys.has('KeyQ')) v -= 1;
   return clamp(v, -1, 1)*sensitivityGain(controlSensitivity.yaw);
@@ -663,7 +667,8 @@ function simulateStep(dt: number): void {
   controls.pitch = appPitch;
   controls.roll = appRoll;
   const yTarget = kbdYaw();
-  yawSmoothed += (yTarget - yawSmoothed) * (1 - Math.exp(-dt * 9));
+  // Stop applying rudder as soon as the input is released; aircraft inertia remains.
+  yawSmoothed = yTarget === 0 ? 0 : yawSmoothed + (yTarget - yawSmoothed) * (1 - Math.exp(-dt * 9));
   if (Math.abs(yawSmoothed) < 0.002) yawSmoothed = 0;
   controls.yaw = yawSmoothed;
 
@@ -894,20 +899,6 @@ function updateHudSlow(): void {
   const gb = $id('gearBtn');
   gb.classList.toggle('gear-up', !(controls.gearDown));
 
-  // Steering tag
-  const ss = $id('steerState');
-  if (inputMode === 'tilt') {
-    const live = tilt.enabled && tilt.hasSignal;
-    ss.textContent = live ? 'LIVE' : 'WAIT';
-    ss.classList.toggle('off', !live);
-    steerStateVisible(live);
-  } else {
-    ss.textContent = 'MANUAL';
-    ss.classList.remove('off');
-    steerStateVisible(true);
-  }
-  $id('steerTitle').textContent = inputMode === 'tilt' ? 'TILT CONTROL' : 'TOUCH STICK';
-
   // Objective
   $id('objStep').textContent = runtime.stepLabel;
   $id('objText').textContent = runtime.stepText;
@@ -935,19 +926,9 @@ function updateHudSlow(): void {
 }
 
 function currentDefById(id: MissionId): MissionDef { return MISSIONS.find(m => m.id === id)!; }
-function steerStateVisible(_live: boolean): void { /* reserved */ }
 
 function updateHudFast(): void {
   if (appState === 'menu') return;
-  // Tilt bubble
-  const dot = $id('tiltDot');
-  if (inputMode === 'tilt') {
-    const live = tilt.enabled && tilt.hasSignal;
-    const r = live ? appRoll : kbdRoll();
-    const p = live ? appPitch : kbdPitch();
-    dot.style.transform = `translate(${(r * 26).toFixed(1)}px, ${(-p * 26).toFixed(1)}px)`;
-    dot.classList.toggle('off', !live);
-  }
   // Actual power meter (the throttle rocker is independent).
   const pct = clamp(controls.throttle, 0, 1) * 100;
   $id('throttleFill').style.height = `${pct}%`;
@@ -1470,7 +1451,7 @@ function updateTiltHint(now: number): void {
     if (!tiltHint.classList.contains('hidden')) hideTiltHint();
     if (!tiltLiveAnnounced) {
       tiltLiveAnnounced = true;
-      showToast('TILT CONTROL LIVE · CALIBRATE IN OPTIONS', 2600);
+      showToast('TILT CONTROL LIVE', 2600);
     }
     return;
   }
@@ -1618,19 +1599,11 @@ function bindNacelleSlider(): void {
   slide.addEventListener('lostpointercapture', end);
 }
 
-function setYawLatch(side: 'left' | 'right' | null): void {
-  yawLatch = side;
-  const left = $id('yawLeft');
-  const right = $id('yawRight');
-  left.classList.toggle('on', side === 'left');
-  right.classList.toggle('on', side === 'right');
-  left.setAttribute('aria-pressed', side === 'left' ? 'true' : 'false');
-  right.setAttribute('aria-pressed', side === 'right' ? 'true' : 'false');
-}
-
 function releaseHeldControls(): void {
   keys.clear();
-  setYawLatch(null);
+  resetYawLeft(); resetYawRight();
+  yawHeld.left = yawHeld.right = false;
+  yawSmoothed = 0; controls.yaw = 0;
   powerPointer=null;setPowerDirection(0);
   joyPointer=null;touchRoll=0;touchPitch=0;resetJoystickVisual();
   nacellePointer = null;
@@ -1716,11 +1689,10 @@ function bindCameraGestures(): void {
 // ---------------------------------------------------------------------------
 // UI bindings
 // ---------------------------------------------------------------------------
-function bindRudderButton(btn: HTMLElement, side: 'left' | 'right'): void {
-  btn.addEventListener('click', () => {
-    if (appState !== 'flying') return;
-    audio.click();
-    setYawLatch(yawLatch === side ? null : side);
+function bindRudderButton(btn: HTMLElement, side: 'left' | 'right'): () => void {
+  return bindHeldButton(btn, () => appState === 'flying', held => {
+    yawHeld[side] = held;
+    if (held) audio.click();
   });
 }
 
@@ -1818,8 +1790,8 @@ function bindUI(): void {
     });
   });
 
-  bindRudderButton($id('yawLeft'), 'left');
-  bindRudderButton($id('yawRight'), 'right');
+  resetYawLeft = bindRudderButton($id('yawLeft'), 'left');
+  resetYawRight = bindRudderButton($id('yawRight'), 'right');
 
   // Pause modal
   $id('resumeBtn').addEventListener('click', () => resumeFlight());
