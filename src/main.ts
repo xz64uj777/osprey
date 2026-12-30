@@ -20,6 +20,7 @@ import {
 import { TiltController, TiltSensitivity, TiltNeutralPoint } from './tilt';
 import { SimAudio } from './audio';
 import { bindHeldButton } from './held-button';
+import { FLIGHT_KEY, AUTOSAVE_SECONDS, readCheckpoint, writeCheckpoint, launchAction } from './save-game';
 import { normalizeSensitivity, sensitivityGain, toggleDirection, stepThrottle, type ToggleDirection, type Sensitivity } from './power-toggle';
 import { MISSIONS, SITES, sitePosition, qualifiesLanding, advanceDwell, fuelAfter, rewardCareer, repairCareer, repairCost, canFly, EMPTY_CAREER, simFrameSeconds, assistThrottle, type MissionId, type MissionDef, type Career } from './operations';
 
@@ -140,7 +141,9 @@ type Quality = 'low' | 'standard' | 'high';
 let quality: Quality = 'standard';
 let fps = 60, fuel=100, holdAltitude:number|null=null, lastSaveAt=0;
 let career: Career = loadCareer();
-const CAREER_KEY='osprey-career-v1', FLIGHT_KEY='osprey-flight-v1';
+const CAREER_KEY='osprey-career-v1';
+const SAVE_MISSION_STEPS: Record<string, number> = Object.fromEntries(MISSIONS.map(m => [m.id, m.id==='hover'?2:Math.max(1,m.legs.length)]));
+let saveWarningShown = false;
 function loadCareer():Career {
   try {
     const c=JSON.parse(localStorage.getItem('osprey-career-v1')||'null');
@@ -155,7 +158,7 @@ function renderCareer(){
   const b=$id<HTMLButtonElement>('repairBtn');const cost=repairCost(career);
   b.textContent=cost===0?'AIRFRAME SERVICED':`SERVICE · ${cost} CR`;
   b.disabled=cost===0||career.credits<cost;
-  $id<HTMLButtonElement>('restoreFlight').classList.toggle('hidden',!readFlight());
+
 }
 function clearFlight(){try{localStorage.removeItem(FLIGHT_KEY);}catch{}}
 function applyQuality(){
@@ -401,7 +404,11 @@ function renderMissions(): void {
 }
 function currentDef(): MissionDef { return MISSIONS.find(m => m.id === selectedMission)!; }
 function updateLaunchLabel(): void {
-  launchLabel.textContent = `LAUNCH ${currentDef().title}`;
+  const saved = readFlight();
+  launchLabel.textContent = saved ? `CONTINUE ${currentDefById(saved.id).title}` : `LAUNCH ${currentDef().title}`;
+  const newBtn=$id<HTMLButtonElement>('newFlightBtn');
+  newBtn.classList.toggle('hidden',!saved);
+  newBtn.textContent = `START NEW ${currentDef().title}`;
 }
 function updateMenuFoot(): void {
   const portrait = window.innerWidth / window.innerHeight < 0.82;
@@ -422,27 +429,38 @@ function updateLandingBeacon(t:number):void {
   }
 }
 function readFlight(): any {
-  try {
-    const f=JSON.parse(localStorage.getItem(FLIGHT_KEY)||'null');
-    if(!f || f.version!==1 || !MISSIONS.some(m=>m.id===f.id) || !Number.isFinite(f.fuel) ||
-      !Number.isFinite(f.state?.flightTime) || !Number.isInteger(f.runtime?.step) || f.runtime.step<0 || !Number.isFinite(f.controls?.throttle) || !Number.isFinite(f.controls?.nacelleTarget) ||
-      !['pos','quat','vel','omega'].every((k)=>Array.isArray(f.state[k])&&f.state[k].length===(k==='quat'?4:3)&&f.state[k].every(Number.isFinite))) return null;
-    return f;
-  }catch{return null;}
+  try {return readCheckpoint(localStorage,SAVE_MISSION_STEPS);}catch{return null;}
 }
 function saveFlight(){
   if(appState!=='flying'&&appState!=='paused')return;
-  try{localStorage.setItem(FLIGHT_KEY,JSON.stringify({version:1,id:currentMission,fuel,controls,runtime,state:{...state,pos:state.pos.toArray(),quat:state.quat.toArray(),vel:state.vel.toArray(),omega:state.omega.toArray()}}));}catch{}
+  let success=false;
+  try {
+    success=writeCheckpoint(localStorage,{version:1,id:currentMission,fuel,controls,runtime,
+      holdAltitude,camMode,orbitYaw,orbitElev,lastTouchdown,
+      state:{...state,pos:state.pos.toArray(),quat:state.quat.toArray(),vel:state.vel.toArray(),omega:state.omega.toArray()}});
+  }catch{}
+  if(success){lastSaveAt=state.flightTime;saveWarningShown=false;}
+  else if(!saveWarningShown){saveWarningShown=true;showToast('SAVE UNAVAILABLE — CHECK BROWSER STORAGE',3200);}
 }
 function restoreFlight(){
-  const f=readFlight();if(!f||!canFly(f.id,career))return;
-  startMission(f.id);
+  const f=readFlight();if(!f)return;
+  startMission(f.id, false);
   const {pos,quat,vel,omega,...scalars}=f.state;
   Object.assign(state,scalars,{pos:new THREE.Vector3().fromArray(pos),quat:new THREE.Quaternion().fromArray(quat).normalize(),vel:new THREE.Vector3().fromArray(vel),omega:new THREE.Vector3().fromArray(omega)});
   Object.assign(controls,{throttle:clamp(f.controls.throttle,0,1),nacelleTarget:clamp(f.controls.nacelleTarget,0,90),gearDown:!!f.controls.gearDown});
   Object.assign(runtime,f.runtime,{targetPos:null,done:false});
-  prevTouchdownRef=state.touchdown;lastTouchdown=null;fuel=clamp(f.fuel,0,100);lastSaveAt=state.flightTime;camSnap=true;
-  updateEnv();updateTelemetry(state,env);updateMission(0);updateHudSlow();
+  prevTouchdownRef=state.touchdown;
+  lastTouchdown=f.lastTouchdown??(state.onGround&&state.touchdown?{...state.touchdown,time:state.flightTime,x:state.pos.x,z:state.pos.z,onPad01:onPad01(state.pos.x,state.pos.z)}:null);
+  fuel=clamp(f.fuel,0,100);lastSaveAt=state.flightTime;
+  holdAltitude=Number.isFinite(f.holdAltitude)&&!state.onGround&&state.nacelleAngle>=75?f.holdAltitude:null;
+  $id('assistBtn').textContent=holdAltitude===null?'ASSIST OFF':'ASSIST ON';
+  camMode=Number.isInteger(f.camMode)?clamp(f.camMode,0,CAM_NAMES.length-1):0;
+  camLabel.textContent=CAM_NAMES[camMode];
+  orbitYaw=Number.isFinite(f.orbitYaw)?f.orbitYaw:0;
+  orbitElev=Number.isFinite(f.orbitElev)?clamp(f.orbitElev,ORBIT_ELEV_MIN,ORBIT_ELEV_MAX):ORBIT_ELEV_DEF;
+  camSnap=true;
+  osprey.group.position.copy(state.pos);osprey.group.quaternion.copy(state.quat);
+  updateEnv();updateTelemetry(state,env);updateMission(0);updateModeButtons();updateHudSlow();updateHudFast();
   saveFlight();showToast('SAVED FLIGHT RESTORED',2200);
 }
 // ---------------------------------------------------------------------------
@@ -456,7 +474,7 @@ function windAt(p: THREE.Vector3, t: number, out: THREE.Vector3): THREE.Vector3 
   return out.set(dirX * base * gust, 0, dirZ * base * gust);
 }
 
-function startMission(id: MissionId): void {
+function startMission(id: MissionId, checkpoint = true): void {
   currentMission = id;
   runtime = blankRuntime(id);
   prevTouchdownRef = null;
@@ -526,9 +544,11 @@ function startMission(id: MissionId): void {
   updateMission(0);
   updateHudSlow();
   updateHudFast();
+  if (checkpoint) saveFlight();
 }
 
 function returnToMenu(): void {
+  saveFlight();
   appState = 'menu';
   releaseHeldControls();
   world.setNight(false);
@@ -690,7 +710,7 @@ function simulateStep(dt: number): void {
   if(onShip&&state.onGround){const shipAfter=sitePosition('ship',state.flightTime);state.pos.x+=shipAfter.x-shipBefore.x;state.pos.z+=shipAfter.z-shipBefore.z;}
   fuel=fuelAfter(fuel,state.engine,dt);
   if(state.onGround&&onPad01(state.pos.x,state.pos.z)&&controls.throttle<.18)fuel=Math.min(100,fuel+dt*2);
-  if(state.flightTime-lastSaveAt>=15){lastSaveAt=state.flightTime;saveFlight();}
+  if(state.flightTime-lastSaveAt>=AUTOSAVE_SECONDS){lastSaveAt=state.flightTime;saveFlight();}
 
 
   // Touchdown tracking
@@ -1700,6 +1720,8 @@ function bindUI(): void {
   const build=import.meta.env.VITE_BUILD_NUMBER||'DEV';
   $id('menuBuild').textContent='BUILD '+build+' · FOLD-READY';
   $id('hudBuild').textContent='BUILD '+build;
+  const savedAtLaunch=readFlight();
+  if(savedAtLaunch)selectedMission=savedAtLaunch.id;
   renderMissions();
   updateLaunchLabel();
   updateInputModeUI();
@@ -1709,10 +1731,7 @@ function bindUI(): void {
   bindNacelleSlider();
   bindCameraGestures();
   $id('repairBtn').addEventListener('click',()=>{career=repairCareer(career);saveCareer();renderCareer();});
-  $id('restoreFlight').addEventListener('click',async()=>{
-    audio.init();if(inputMode==='tilt'&&!await enableTilt()){inputMode='touch';updateInputModeUI();}
-    restoreFlight();
-  });
+
   $id('assistBtn').addEventListener('click',()=>{
     if(appState!=='flying')return;
     if(holdAltitude!==null){holdAltitude=null;$id('assistBtn').textContent='ASSIST OFF';return;}
@@ -1732,26 +1751,32 @@ function bindUI(): void {
     void setInputMode(btn.dataset.mode as InputMode, false);
   });
 
-  launchBtn.addEventListener('click', async () => {
-    if (launching || appState !== 'menu' || !canFly(selectedMission,career)) return;
-    launching = true;
-    launchBtn.disabled = true;
-    const oldLabel = launchLabel.textContent;
-    launchLabel.textContent = 'STARTING…';
-    audio.init(); audio.click();
-    let fallback = false;
-    if (inputMode === 'tilt') {
-      const ok = await enableTilt();
-      if (!ok) { fallback = true; inputMode = 'touch'; tilt.disable(); saveOptions(); updateInputModeUI(); }
+  async function launch(newRequested:boolean):Promise<void>{
+    if(launching||appState!=='menu')return;
+    const saved=readFlight();
+    const action=launchAction(!!saved, newRequested);
+    if(action==='new'&&!canFly(selectedMission,career))return;
+    if(action==='new'&&saved&&!window.confirm('Start a new flight and replace your saved flight?'))return;
+    launching=true;
+    launchBtn.disabled=true;
+    const newBtn=$id<HTMLButtonElement>('newFlightBtn');newBtn.disabled=true;
+    const oldLabel=launchLabel.textContent;
+    launchLabel.textContent='STARTING…';
+    audio.init();audio.click();
+    let fallback=false;
+    if(inputMode==='tilt'){
+      const ok=await enableTilt();
+      if(!ok){fallback=true;inputMode='touch';tilt.disable();saveOptions();updateInputModeUI();}
     }
-    launching = false;
-    launchBtn.disabled = false;
-    launchLabel.textContent = oldLabel;
-    camSnap = true;
-    clearFlight();startMission(selectedMission);
-    if (fallback) showToast('MOTION ACCESS UNAVAILABLE — TOUCH STICK ACTIVE', 3200);
-    else if (inputMode === 'tilt') showToast('HOLD PHONE NATURALLY AND TILT TO STEER', 2400);
-  });
+    launching=false;launchBtn.disabled=false;newBtn.disabled=false;
+    launchLabel.textContent=oldLabel;
+    camSnap=true;
+    if(action==='continue')restoreFlight();else startMission(selectedMission);
+    if(fallback)showToast('MOTION ACCESS UNAVAILABLE — TOUCH STICK ACTIVE',3200);
+    else if(action==='new'&&inputMode==='tilt')showToast('HOLD PHONE NATURALLY AND TILT TO STEER',2400);
+  }
+  launchBtn.addEventListener('click',()=>{void launch(false);});
+  $id('newFlightBtn').addEventListener('click',()=>{void launch(true);});
 
   // In-flight buttons
   $id('pauseBtn').addEventListener('click', () => openPause());
@@ -1795,7 +1820,7 @@ function bindUI(): void {
 
   // Pause modal
   $id('resumeBtn').addEventListener('click', () => resumeFlight());
-  $id('restartBtn').addEventListener('click', () => { audio.click(); clearFlight();startMission(currentMission); });
+  $id('restartBtn').addEventListener('click', () => { if(!window.confirm('Restart this flight and replace your saved progress?'))return; audio.click(); startMission(currentMission); });
   $id('abortBtn').addEventListener('click', () => { audio.click(); returnToMenu(); });
   pauseOverlay.querySelectorAll<HTMLButtonElement>('#pauseSteer button').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -1983,6 +2008,7 @@ if (window.visualViewport) {
 if (typeof ResizeObserver !== 'undefined') {
   new ResizeObserver(() => resize()).observe($id('app'));
 }
+window.addEventListener('pagehide', () => { saveFlight(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     lastFrame = performance.now();

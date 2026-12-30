@@ -444,7 +444,7 @@ h1 { margin: 0; text-transform: uppercase; font-weight: 800; line-height: 0.8; l
 .career-row {display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 0 7px;font:600 9px var(--mono);color:var(--hud);}
 .career-button {font:600 12px var(--sans);padding:5px 8px;background:rgba(134,247,193,.12);border:1px solid rgba(134,247,193,.4);color:var(--hud);min-height:32px;}
 .career-button:disabled,.mission-card:disabled {opacity:.52;cursor:default;}
-#restoreFlight {margin-top:7px;}
+#newFlightBtn {margin-top:7px;width:100%;min-height:40px;}
 .flight-readout {font:600 8px var(--mono);color:var(--amber);margin-top:2px;white-space:nowrap;}
 .assist-button {background:rgba(13,23,22,.92);border:1px solid rgba(134,247,193,.45);font:700 12px var(--sans);padding:5px;color:var(--hud);pointer-events:auto;min-height:32px;touch-action:manipulation;}
 .mission-grid {max-height: min(44vh, 380px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;}

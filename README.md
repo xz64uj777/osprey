@@ -63,7 +63,7 @@ Keyboard keys work on a desktop for testing: arrow keys or WASD to steer, Q/E fo
 - **Vessel Recovery:** land on the moving research vessel, transport patient to clinic.
 - Hover Practice and Free Flight remain available.
 
-Contracts require a settled landing within the marked landing site, followed by a timed ground transfer. Earn credits, unlock sites through earlier contracts, maintain the airframe, monitor fuel and refuel at base while parked at low power. Fuel and wear use game rules. Continue an interrupted flight from the mission menu; the simulator saves every 15 seconds and on pause. Optional VTOL assist maintains altitude and damps drift; manual power or conversion cancels it. Pause for graphics quality; FPS and fuel are shown in the HUD.
+Contracts require a settled landing within the marked landing site, followed by a timed ground transfer. Earn credits, unlock sites through earlier contracts, maintain the airframe, monitor fuel and refuel at base while parked at low power. Fuel and wear use game rules. The primary button continues the latest saved flight, including position, mission leg, fuel and aircraft state. The separate Start New button asks before replacing that checkpoint. The simulator saves at launch, every five seconds, on pause, on returning to the menu, and when leaving the page. Saves are local to the browser and device; clearing site data or using a different browser can remove or hide them. Optional VTOL assist maintains altitude and damps drift; manual power or conversion cancels it. Pause for graphics quality; FPS and fuel are shown in the HUD.
 
 Run `npm test` for automated operation-rule checks, and `npm run build` for the type check and production bundle.
 
